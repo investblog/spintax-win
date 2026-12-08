@@ -2678,24 +2678,26 @@ begin
         DirectiveTexts('#set %a% = 1'#10'noise'#10'#def %b% = 2'),
         '#set %a% = 1 | #def %b% = 2');
 
-  { A RAW reserved sentinel in author markup is the one input where this list and SpRender
-    disagree, in both directions -- SpRender deletes U+E000..U+E005 BEFORE stripping
-    comments, this scan (like SpExtract and SpValidate) reads the source as written. Pinned
-    rather than fixed: measured on @spintax/core, its extract and validate diverge from its
-    render in exactly these two ways, so the divergence is the family's contract for
-    reserved characters in author markup, and three editor-side functions that agree with
-    each other are worth more to a host than one that agrees with the renderer.
+  { A RAW reserved sentinel in author markup. Until @spintax/core 0.14.0 this list and SpRender
+    disagreed on it in both directions -- SpRender deleted U+E000..U+E005 BEFORE stripping
+    comments, this scan read the source as written -- and the reference's extract and
+    validate diverged from its render in the same two ways. Since 0.14.0 every reader takes
+    ONE projection of the source (ProjectSource): openers are found in the source as written
+    and the reserved code points are stripped from the text between them. So the sentinel
+    no longer hides a directive from anyone, and it forges a comment for no one; the list
+    and the renderer agree, and both agree with the reference (its extract reports `x` as a
+    set on both inputs, its render gives what the render halves below pin).
 
-    The render half of each pair is the control: without it these would just assert that
-    the scan does nothing surprising, instead of showing what the renderer does instead. }
-  Check('dir/raw-sentinel-hides-a-directive',
-        Directives('#se' + SENT + 't %x% = A'#10'%x%'), '<none>');
-  Check('dir/raw-sentinel-hides-a-directive-render',
+    The render half of each pair is the control: it shows what the renderer does, so the
+    list's answer is checked against it rather than against itself. }
+  Check('dir/raw-sentinel-does-not-hide-a-directive',
+        Directives('#se' + SENT + 't %x% = A'#10'%x%'), 'set:x=A@1:1..1:14');
+  Check('dir/raw-sentinel-does-not-hide-a-directive-render',
         RenderFirst('#se' + SENT + 't %x% = A'#10'%x%'), #10'A');
-  Check('dir/raw-sentinel-forges-a-comment',
+  Check('dir/raw-sentinel-forges-no-comment',
         Directives('/' + SENT + '# c'#10'#set %x% = A'#10'#/%x%'), 'set:x=A@2:1..2:13');
-  Check('dir/raw-sentinel-forges-a-comment-render',
-        RenderFirst('/' + SENT + '# c'#10'#set %x% = A'#10'#/%x%'), '%x%');
+  Check('dir/raw-sentinel-forges-no-comment-render',
+        RenderFirst('/' + SENT + '# c'#10'#set %x% = A'#10'#/%x%'), '/# c'#10#10'#/A');
 
   { An #include whose gap swallowed the terminator is ONE occurrence spanning two source
     lines, and the span is the match rather than the first line -- a host replacing it by

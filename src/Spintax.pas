@@ -139,21 +139,24 @@ type
     #def value (which validate flags as def.include-in-value) -- all three exactly as the
     renderer treats them.
 
-    Two limits on "as the renderer sees it", both shared with SpExtract and SpValidate:
+    A `/! … !/` verbatim span (@spintax/core 0.14.0) reaches the host as the author wrote
+    it, never as the engine's internal token: an include target DECODED, as the resolver is
+    asked for it; Value and Text RESPELLED with their `/!` and `!/`, because they are
+    template source a host re-emits, and a decoded span written back would be parsed. A
+    directive line inside a span is text, and is not reported.
 
-    - #include is never RESOLVED here. The renderer emits the line verbatim and the host
-      substitutes it, so for that kind the contract is "the line SpExtract and SpValidate
-      call an include", which is the same scan run here.
-    - the scan reads the source AS WRITTEN, while SpRender deletes reserved sentinels
-      (U+E000..U+E005) before stripping comments. A raw one inside directive syntax
-      therefore makes the two disagree in both directions: `#se<U+E000>t %x% = A` is no
-      directive here and a #set to the renderer; `/<U+E000>#` opens no comment here and one
-      to the renderer, hiding a #set this list still reports. Measured on @spintax/core:
-      its extract and validate diverge from its render in exactly the same two ways, so
-      this is the family's contract for reserved characters in author markup, not a gap in
-      this port -- and a host is better served by three functions that agree with each
-      other than by one that agrees with the renderer. Sentinels enter a template through
-      SpNeutralize; author markup has no business carrying them. }
+    One limit on "as the renderer sees it", shared with SpExtract and SpValidate: #include
+    is never RESOLVED here. The renderer emits the line verbatim and the host substitutes
+    it, so for that kind the contract is "the line SpExtract and SpValidate call an
+    include", which is the same scan run here.
+
+    Reserved code points are no longer a second limit. Until 0.14.0 this scan read the source
+    as written while SpRender deleted U+E000..U+E005 BEFORE stripping comments, so a raw
+    sentinel inside directive syntax made the two disagree (the reference's extract and
+    validate disagreed with its render in the same two ways). Every reader now takes one
+    projection, ProjectSource: openers are found in the source as written, reserved code
+    points are stripped from the text between them, and the list, the validator, SpExtract
+    and the renderer agree. }
   TSpDirective = record
     Kind: string;
     Name: string;
@@ -965,6 +968,309 @@ begin
   Result := buf.Finish;
 end;
 
+{ ─── verbatim spans /! … !/ (@spintax/core 0.14.0; spintax-js ADR 0001) ──────────
+  ProjectSource is the ONE scan of author source, before anything else reads it: `/# … #/`
+  comments are removed, each `/! … !/` span is replaced where it stands by a self-contained
+  TOKEN that carries its content, and the reserved ranges are stripped from everything
+  outside spans. Every later pass -- directives, the tree, the validator, SpExtract -- reads
+  that projection, so none of them can see into a span, and the token rides along wherever
+  text goes: a #set value, an #include body, the #78 splice, a compiled template.
+
+  The token: U+F0000, then one pair of digits U+F1000+n per code point of the content
+  (c shr 12, c and $FFF), then U+F0001 -- all Supplementary Private Use Area-A, which no pass
+  reads as a letter, a digit, whitespace, punctuation or markup. In UTF-8 every one of them
+  is four bytes F3 B0|B1 xx xx, none of them ASCII, so no byte-level test can see into a
+  token either. DecodeVerbatim turns tokens back into their content as the very LAST step of
+  a render, after the post-process and the neutralize safety-restore.
+
+  One extension the reference has no need of: a byte of MALFORMED UTF-8 inside a span is
+  not a code point, so it is carried as the pair ($FFF, byte). No code point produces that
+  high half (c shr 12 is at most $10F), the pair never leaves the engine, and the span's
+  content comes back byte for byte, which is the construct's whole promise. }
+const
+  SPAN_OPEN  = $F0000;
+  SPAN_CLOSE = $F0001;
+  SPAN_DIGIT = $F1000;
+  SPAN_RAW_HI = $FFF;
+
+{ True when a code point of the span range U+F0000..U+F1FFF begins at s[i]; adv = its size
+  in code units. A lone surrogate (UTF-16) or a truncated sequence (UTF-8) is not one. }
+function SpanRangeAt(const s: string; i: Integer; out adv: Integer): Boolean;
+begin
+  Result := False;
+  adv := 1;
+  {$IFDEF UNICODE}
+  if (i >= 1) and (i < Length(s)) and (Ord(s[i]) >= $DB80) and (Ord(s[i]) <= $DB87)
+     and (Ord(s[i + 1]) >= $DC00) and (Ord(s[i + 1]) <= $DFFF) then
+  begin
+    adv := 2;
+    Result := True;
+  end;
+  {$ELSE}
+  if (i >= 1) and (i + 3 <= Length(s)) and (s[i] = #$F3)
+     and ((s[i + 1] = #$B0) or (s[i + 1] = #$B1))
+     and ((Ord(s[i + 2]) and $C0) = $80) and ((Ord(s[i + 3]) and $C0) = $80) then
+  begin
+    adv := 4;
+    Result := True;
+  end;
+  {$ENDIF}
+end;
+
+{ Index of the first span-range code point, or 0. A text without one holds no token, and
+  every reader below returns it untouched -- the common case pays one scan and no copy. }
+function FirstSpanRangeIn(const s: string): Integer;
+var i, adv: Integer;
+begin
+  for i := 1 to Length(s) do
+    if SpanRangeAt(s, i, adv) then Exit(i);
+  Result := 0;
+end;
+
+procedure AppendCodePoint(var buf: TStrBuf; cp: LongWord);
+begin
+  buf.AppendStr(SpCodePointToStr(cp));
+end;
+
+{ The token for s[first .. past-1]. `past` sits on the `!` of a closer, which no multi-unit
+  sequence can contain, so the walk lands on it exactly. }
+procedure EncodeVerbatimInto(var buf: TStrBuf; const s: string; first, past: Integer);
+var i, cpLen: Integer; cp: LongWord;
+begin
+  AppendCodePoint(buf, SPAN_OPEN);
+  i := first;
+  while i < past do
+  begin
+    cp := SpCodePointAt(s, i, cpLen);
+    {$IFNDEF UNICODE}
+    if (cp >= $80) and (cpLen = 1) then
+    begin
+      { malformed UTF-8: SpCodePointAt hands back the lone byte -- keep the BYTE }
+      AppendCodePoint(buf, SPAN_DIGIT + SPAN_RAW_HI);
+      AppendCodePoint(buf, SPAN_DIGIT + cp);
+    end
+    else
+    {$ENDIF}
+    begin
+      AppendCodePoint(buf, SPAN_DIGIT + (cp shr 12));
+      AppendCodePoint(buf, SPAN_DIGIT + (cp and $FFF));
+    end;
+    Inc(i, cpLen);
+  end;
+  AppendCodePoint(buf, SPAN_CLOSE);
+end;
+
+{ Every WELL-FORMED token -- U+F0000, digits in pairs, U+F0001 -- replaced by its content
+  (Respell = False) or by the span that spells it, `/!content!/` (Respell = True: what a host
+  re-emits as template source, SpExtractDirectives). One left-to-right pass that never
+  rescans what it emitted, so a span whose content is itself a token decodes once (ADR 0001
+  rule 7). Anything else in the range is copied as it is; with author text and runtime
+  values stripped of the range, only the engine's own tokens can get here.
+
+  Linear: a token that is not well formed is copied a unit at a time, and only the opener
+  right before a run of digits ever scans that run. }
+function DecodeVerbatimEx(const s: string; Respell: Boolean): string;
+var buf: TStrBuf; i, j, k, adv, cpLen, nd, first: Integer; cp, hi, lo: LongWord;
+begin
+  first := FirstSpanRangeIn(s);
+  if first = 0 then Exit(s);
+  buf.Init(Length(s) + 16);
+  buf.AppendSlice(s, 1, first - 1);
+  i := first;
+  while i <= Length(s) do
+  begin
+    if SpanRangeAt(s, i, adv) and (SpCodePointAt(s, i, cpLen) = SPAN_OPEN) then
+    begin
+      j := i + adv;
+      nd := 0;
+      while SpanRangeAt(s, j, adv) and (SpCodePointAt(s, j, cpLen) >= SPAN_DIGIT) do
+      begin
+        Inc(j, adv);
+        Inc(nd);
+      end;
+      if (nd mod 2 = 0) and SpanRangeAt(s, j, adv) and (SpCodePointAt(s, j, cpLen) = SPAN_CLOSE) then
+      begin
+        if Respell then begin buf.AppendChar('/'); buf.AppendChar('!'); end;
+        SpanRangeAt(s, i, adv);
+        k := i + adv;
+        while k < j do
+        begin
+          hi := SpCodePointAt(s, k, cpLen) - SPAN_DIGIT;
+          Inc(k, cpLen);
+          lo := SpCodePointAt(s, k, cpLen) - SPAN_DIGIT;
+          Inc(k, cpLen);
+          {$IFNDEF UNICODE}
+          if hi = SPAN_RAW_HI then
+            buf.AppendChar(Chr(lo and $FF))
+          else
+          {$ENDIF}
+            AppendCodePoint(buf, (hi shl 12) or lo);
+        end;
+        if Respell then begin buf.AppendChar('!'); buf.AppendChar('/'); end;
+        SpanRangeAt(s, j, adv);
+        i := j + adv;
+        Continue;
+      end;
+    end;
+    buf.AppendChar(s[i]);
+    Inc(i);
+  end;
+  Result := buf.Finish;
+end;
+
+function DecodeVerbatim(const s: string): string;
+begin
+  Result := DecodeVerbatimEx(s, False);
+end;
+
+{ What a value costs the expansion budget: its length with every token counted as its
+  content, in this engine's own unit (ADR 0001 rule 7a), so the encoding -- eight bytes per
+  code point here -- does not move the point where a bounded expansion stops. }
+function BudgetLength(const s: string): Integer;
+begin
+  if FirstSpanRangeIn(s) = 0 then Result := Length(s)
+  else Result := Length(DecodeVerbatim(s));
+end;
+
+{ The span range stripped from a runtime value, so data cannot carry a ready-made token past
+  the template's sanitising (ADR 0001 rule 4). The neutralize sentinels stay: they are how a
+  host shields a value. }
+function StripSpanRange(const s: string): string;
+var buf: TStrBuf; i, adv, first: Integer;
+begin
+  first := FirstSpanRangeIn(s);
+  if first = 0 then Exit(s);
+  buf.Init(Length(s));
+  buf.AppendSlice(s, 1, first - 1);
+  i := first;
+  while i <= Length(s) do
+    if SpanRangeAt(s, i, adv) then Inc(i, adv)
+    else
+    begin
+      buf.AppendChar(s[i]);
+      Inc(i);
+    end;
+  Result := buf.Finish;
+end;
+
+{ The next `c1 c2` at or after `from`, or 0. }
+function FindPair(const s: string; c1, c2: Char; from: Integer): Integer;
+var i: Integer;
+begin
+  for i := from to Length(s) - 1 do
+    if (s[i] = c1) and (s[i + 1] = c2) then Exit(i);
+  Result := 0;
+end;
+
+{ The scan of author source (see the section head). Left to right: the next `/#` or `/!`,
+  whichever comes first, runs to the first matching closer searched from the END of the
+  opener -- so `/!/` does not close itself. A comment is removed; a span is encoded, an
+  empty `/!!/` removed. An opener with no closer is two characters of text and the scan goes
+  on after it, so a comment after an unclosed `/!` is still removed and a span after an
+  unclosed `/#` is still a span: the reading of the alternation
+  `/\/#[\s\S]*?#\/|\/![\s\S]*?!\//g`. Reserved code points -- the sentinels U+E000..U+E005
+  and the span range -- are stripped from the text OUTSIDE spans; inside, they are content.
+
+  Linear. Once a kind's closer is missing from some offset on, it is missing from every
+  later one, so each kind's opener and closer are searched for at most once past any point.
+  The comment strip this replaces searched for `#/` again from every unclosed `/#`.
+
+  map, when not nil, receives for every unit of the result its 1-based offset in src, so a
+  diagnostic found in the projection is reported at source coordinates. A token's first unit
+  maps to its `/!`, the rest to the closing `/` of its `!/`, so a range ending on a token
+  ends after the span (MapEnd steps one code point past the last mapped unit).
+  spans counts the spans found, the empty one included; unclosed is the source offset of the
+  first `/!` that has no closer, or 0. }
+function ProjectSource(const src: string; map: TList<Integer>;
+  out spans, unclosed: Integer): string; overload;
+var buf: TStrBuf; n, from, at, nextC, nextS, open, close, k, startLen: Integer;
+    isSpan, commentGone, spanGone, gone: Boolean;
+
+  procedure CopyOut(a, b: Integer);
+  var i, adv, kk: Integer;
+  begin
+    i := a;
+    while i < b do
+    begin
+      if SentinelAt(src, i, kk, adv) or SpanRangeAt(src, i, adv) then
+      begin
+        Inc(i, adv);
+        Continue;
+      end;
+      if map <> nil then map.Add(i);
+      buf.AppendChar(src[i]);
+      Inc(i);
+    end;
+  end;
+
+begin
+  spans := 0;
+  unclosed := 0;
+  n := Length(src);
+  { Nothing to do -- no opener and no reserved code point -- is the common template, and a
+    caller that wants no map wants it back with no copy. }
+  if (map = nil) and (FindPair(src, '/', '#', 1) = 0) and (FindPair(src, '/', '!', 1) = 0)
+     and (FirstSentinelIn(src) = 0) and (FirstSpanRangeIn(src) = 0) then
+    Exit(src);
+
+  buf.Init(n + 16);
+  from := 1;
+  at := 1;
+  nextC := -1;   { -1 = not searched yet, 0 = none left }
+  nextS := -1;
+  commentGone := False;
+  spanGone := False;
+  while True do
+  begin
+    if (nextC <> 0) and (nextC < at) then nextC := FindPair(src, '/', '#', at);
+    if (nextS <> 0) and (nextS < at) then nextS := FindPair(src, '/', '!', at);
+    if (nextC = 0) and (nextS = 0) then Break;
+    isSpan := (nextC = 0) or ((nextS <> 0) and (nextS < nextC));
+    if isSpan then begin open := nextS; gone := spanGone; end
+    else begin open := nextC; gone := commentGone; end;
+    if gone then close := 0
+    else if isSpan then close := FindPair(src, '!', '/', open + 2)
+    else close := FindPair(src, '#', '/', open + 2);
+    if close = 0 then
+    begin
+      if isSpan then
+      begin
+        spanGone := True;
+        if unclosed = 0 then unclosed := open;
+      end
+      else
+        commentGone := True;
+      at := open + 2;
+      Continue;
+    end;
+    CopyOut(from, open);
+    if isSpan then
+    begin
+      Inc(spans);
+      if close > open + 2 then
+      begin
+        startLen := buf.Len;
+        EncodeVerbatimInto(buf, src, open + 2, close);
+        if map <> nil then
+        begin
+          map.Add(open);
+          for k := startLen + 2 to buf.Len do map.Add(close + 1);
+        end;
+      end;
+    end;
+    from := close + 2;
+    at := from;
+  end;
+  CopyOut(from, n + 1);
+  Result := buf.Finish;
+end;
+
+function ProjectSource(const src: string): string; overload;
+var spans, unclosed: Integer;
+begin
+  Result := ProjectSource(src, nil, spans, unclosed);
+end;
+
 { ─── plurals ─────────────────────────────────────────────────────────────── }
 
 function NormalizeBaseLang(const Locale: string): string;
@@ -1121,64 +1427,9 @@ end;
 
 { ─── comments / directives ───────────────────────────────────────────────── }
 
-{ Remove /# ... #/ block comments (non-greedy, spans newlines). The overload also records,
-  for each surviving character, its 1-based offset in the ORIGINAL text, so a diagnostic
-  found in the stripped text can be reported at true source coordinates -- comments remove
-  characters AND the newlines inside them, so without this map every position after a
-  comment is wrong (spintax-js#... editor coordinates). Detection is byte-identical either
-  way: the returned string is the same, only a parallel map is filled. Pass map = nil to skip. }
-function StripComments(const text: string; map: TList<Integer>): string; overload;
-var buf: TStrBuf; i, j, n: Integer; hasComment: Boolean;
-begin
-  n := Length(text);
-  { No `/#` anywhere means nothing is stripped, and the caller that wants no position
-    map wants the text back unchanged -- skip the copy. A map caller still needs every
-    index recorded, so it takes the walk. }
-  if map = nil then
-  begin
-    hasComment := False;
-    for i := 1 to n - 1 do
-      if (text[i] = '/') and (text[i+1] = '#') then begin hasComment := True; Break; end;
-    if not hasComment then Exit(text);
-  end;
-
-  buf.Init(n + 16);
-  i := 1;
-  while i <= n do
-  begin
-    if (i + 1 <= n) and (text[i] = '/') and (text[i+1] = '#') then
-    begin
-      { A comment needs its CLOSING `#/`. The reference strips with
-        /\/#[\s\S]*?#\//g, and an opener with no closer is simply not a match, so the
-        text stays -- where this port used to drop from the `/#` to the end of the
-        document. That was not a cosmetic difference: it took whole templates out of the
-        render and hid their diagnostics, so `/#` + LF + `{a` was `bracket.unclosed` in
-        the reference and clean here. It also ate any ordinary URL carrying a fragment,
-        `http://example.com/#top` being the everyday shape.
-
-        So: look for the closer BEFORE consuming anything, and when there is none, fall
-        through and treat the `/` as the ordinary character it is. Scanning then resumes
-        inside the failed opener, exactly as a regex engine retries at the next position,
-        which is what lets a later well-formed comment still match. }
-      j := i + 2;
-      while (j + 1 <= n) and not ((text[j] = '#') and (text[j+1] = '/')) do Inc(j);
-      if j + 1 <= n then
-      begin
-        i := j + 2;
-        Continue;
-      end;
-    end;
-    if map <> nil then map.Add(i);
-    buf.AppendChar(text[i]);
-    Inc(i);
-  end;
-  Result := buf.Finish;
-end;
-
-function StripComments(const text: string): string; overload;
-begin
-  Result := StripComments(text, nil);
-end;
+{ Comments are removed by ProjectSource, with the verbatim spans, in one scan (see there). An
+  opener with no closer stays text, as the reference's lazy regex leaves it: an ordinary URL
+  carrying a fragment, `http://example.com/#top`, is the everyday shape of one. }
 
 function CollapseNewlines3(const s: string): string;
 var buf: TStrBuf; i, run, j: Integer;
@@ -2457,7 +2708,7 @@ begin
             rather than `and`-ed, because TakeBudget has a side effect and this must not
             depend on which operands a compiler evaluates. }
           if opts.Vars.TryGetValue(LowerAscii(nm), val) then
-            if TakeBudget(opts, Length(val)) then
+            if TakeBudget(opts, BudgetLength(val)) then
             begin
               res.AppendStr(val); changed := True; i := j + 1; Continue;
             end;
@@ -2497,7 +2748,7 @@ begin
     local suite pins the door shut). The price is that a plain 100 KB value referenced more
     than ten times now reaches the budget, as it always has in PHP. Out of budget, the
     reference stays as written -- the answer an unknown name gets. }
-  if not TakeBudget(opts, Length(val)) then Exit('%' + name + '%');
+  if not TakeBudget(opts, BudgetLength(val)) then Exit('%' + name + '%');
   { At the depth cap, or with nothing in the value to expand, the value is finished text. }
   if (opts.Depth >= MAX_VARIABLE_DEPTH) or (not HasConstructChar(val)) then Exit(val);
   { A value's tree gets its own walk because it needs its own Depth; that recursion is bounded
@@ -4732,7 +4983,7 @@ begin
   DefDefs := TStrMap.Create;
   DefIdx := TDictionary<string, Integer>.Create;
   DefTrees := TObjectList<TNodeList>.Create(True);
-  ExtractDirectives(StripComments(SpStripSentinels(Template)), SetDefs, DefDefs, bodyText);
+  ExtractDirectives(ProjectSource(Template), SetDefs, DefDefs, bodyText);
   Body := ParseSequence(bodyText);
   for pair in DefDefs do
   begin
@@ -4799,6 +5050,9 @@ begin
   begin
     if MatchIncludeAt(text, lineStart, ref, refStart, refEnd, matchEnd) then
     begin
+      { A span in the ref reaches the host decoded (ADR 0001 rule 6) -- and the cycle check
+        compares what the host was asked for. }
+      ref := DecodeVerbatim(ref);
       if HasExact(Stack, ref) or (Stack.Count >= MaxDepth) then
         child := ''
       else if not Resolver.Resolve(ref, childSrc) then
@@ -4842,12 +5096,16 @@ begin
   vars := TStrMap.Create;
   outranked := TStringList.Create;
   try
-    // buildVars: setDefs raw, then runtime context overlays (lower-cased)
+    // buildVars: setDefs raw, then runtime context overlays (lower-cased). A runtime value
+    // loses the span range U+F0000..U+F1FFF (ADR 0001 rule 4): data must not carry a
+    // ready-made token past the template's sanitising. Stripped here, on the copy, so the
+    // caller's map is untouched and an #include child -- which overlays the same map -- is
+    // stripped the same way.
     for pair in impl.SetDefs do vars.AddOrSetValue(pair.Key, pair.Value);
     if Assigned(RuntimeVars) then
       for pair in RuntimeVars do
       begin
-        vars.AddOrSetValue(LowerAscii(pair.Key), pair.Value);
+        vars.AddOrSetValue(LowerAscii(pair.Key), StripSpanRange(pair.Value));
         outranked.Add(LowerAscii(pair.Key));
       end;
 
@@ -4946,7 +5204,10 @@ begin
       cosmetic pipeline therefore sees across the seam, and a sentinel a child emitted is
       restored here rather than inside it. }
     if Ctx.PostProcess then outp := FullPostProcess(outp, Ctx.Locale);
-    Result := SpSafetyRestore(outp);
+    { Then the `/! … !/` spans come back, last of all -- after the post-process AND after the
+      restore, with PostProcess off too -- so neither stage saw their content, and a
+      U+E000..U+E005 inside a span is not rewritten into a brace (ADR 0001 rule 7). }
+    Result := DecodeVerbatim(SpSafetyRestore(outp));
   finally
     stack.Free; ownedRng.Free;
   end;
@@ -4989,7 +5250,7 @@ var text, line, kind, nm, val, ref: string;
     seenSets, seenDefs, seenRefs, seenCond, seenIncs: TDictionary<string, Boolean>;
     condRefs: TStringList;
 begin
-  text := StripComments(Src);
+  text := ProjectSource(Src);
   Result.Refs := TStringList.Create;
   Result.Sets := TStringList.Create;
   Result.Defs := TStringList.Create;
@@ -5017,7 +5278,9 @@ begin
       e := NextLineBreak(text, lineStart, termLen);
       if MatchIncludeAt(text, lineStart, ref, p, q, r) then
       begin
-        AddUniqueOrdered(Result.Includes, seenIncs, ref);
+        { a span in a ref is reported decoded (ADR 0001 rule 6): the host never sees a
+          token, and two spellings of one target are one entry }
+        AddUniqueOrdered(Result.Includes, seenIncs, DecodeVerbatim(ref));
         ResumeAfterInclude(text, r, e, termLen);
       end;
       if e > n then Break;
@@ -5223,7 +5486,7 @@ end;
 function SpExtractDirectives(const Src: string): TSpDirectiveList;
 var map: TList<Integer>;
     text, line, kind, nm, val: string;
-    n, srcLen, lineStart, e, termLen, p, q, r, spanEnd: Integer;
+    n, srcLen, lineStart, e, termLen, p, q, r, spanEnd, spans, unclosed: Integer;
     found: Boolean;
     d: TSpDirective;
     cur: TSourceCursor;
@@ -5231,7 +5494,7 @@ begin
   Result := TSpDirectiveList.Create;
   map := TList<Integer>.Create;
   try
-    text := StripComments(Src, map);
+    text := ProjectSource(Src, map, spans, unclosed);
     srcLen := Length(Src);
     n := Length(text);
     { One cursor for the whole document: the spans come out in source order, so the walk
@@ -5266,10 +5529,14 @@ begin
         end;
       if found then
       begin
+        { A verbatim span reaches the host as the AUTHOR wrote it, never as a token: an include
+          target decoded, as the resolver gets it (ADR 0001 rule 6); a value and the line
+          respelled `/!content!/`, because they are template source a host re-emits -- a
+          decoded enumeration written back would spin. A name is a word and holds no span. }
         d.Kind := kind;
-        d.Name := nm;
-        d.Value := val;
-        d.Text := Copy(text, lineStart, spanEnd - lineStart);
+        if kind = 'include' then d.Name := DecodeVerbatim(nm) else d.Name := nm;
+        d.Value := DecodeVerbatimEx(val, True);
+        d.Text := DecodeVerbatimEx(Copy(text, lineStart, spanEnd - lineStart), True);
         CursorLineCol(Src, cur, MapStart(map, lineStart, srcLen), d.Line, d.Column);
         CursorLineCol(Src, cur, MapEnd(Src, map, spanEnd, srcLen), d.EndLine, d.EndColumn);
         Result.Add(d);
@@ -6303,7 +6570,8 @@ end;
 function SpValidate(const Src, Locale: string;
   KnownIncludes, KnownVariables: TStringList): TSpDiagList;
 var text, line, kind, nm, val, ref: string;
-    lineStart, e, n, p, q, r, i, j, termLen: Integer;
+    lineStart, e, n, p, q, r, i, j, termLen, spans, unclosed: Integer;
+    vd: TSpDiag;
     kinds, defNames, defValues: TStringList;
     defSet, undefSet: TDictionary<string, Boolean>;
     smap: TList<Integer>;
@@ -6314,7 +6582,7 @@ begin
     text is reported at true source coordinates -- comments drop characters AND the newlines
     inside them. Detection runs on the same stripped text as before, so verdicts are unchanged. }
   smap := TList<Integer>.Create;
-  text := StripComments(Src, smap);
+  text := ProjectSource(Src, smap, spans, unclosed);
 
   CheckBrackets(text, Src, smap, Result);
   CheckDirectivesV(text, Src, smap, Result);
@@ -6332,7 +6600,8 @@ begin
       { the diagnostic points at the slug between the quotes, not at the whole line }
       if MatchIncludeAt(text, lineStart, ref, p, q, r) then
       begin
-        if not HasExact(KnownIncludes, ref) then
+        { the host is asked for the DECODED ref (ADR 0001 rule 6), so that is what it knows }
+        if not HasExact(KnownIncludes, DecodeVerbatim(ref)) then
           AddDiagAt(Result, 'include.unknown-target', 'error', Src, smap, p, q);
         ResumeAfterInclude(text, r, e, termLen);
       end;
@@ -6444,6 +6713,19 @@ begin
     kinds.Free; defNames.Free; defValues.Free; defSet.Free; undefSet.Free;
   end;
   smap.Free;
+
+  { verbatim.unclosed (@spintax/core 0.14.0): not silent, as an unclosed comment is, because
+    what follows the `/!` then parses as spintax and a markdown link there quietly becomes a
+    permutation of one (ADR 0001 rule 9). Once, at the first: no later opener can close
+    either. A warning, so the verdict does not move. Last, as the reference appends it. }
+  if unclosed > 0 then
+  begin
+    vd.Code := 'verbatim.unclosed';
+    vd.Severity := 'warning';
+    SourceLineCol(Src, unclosed, vd.Line, vd.Column);
+    SourceLineCol(Src, unclosed + 2, vd.EndLine, vd.EndColumn);
+    Result.Add(vd);
+  end;
 end;
 
 end.
