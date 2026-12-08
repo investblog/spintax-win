@@ -241,6 +241,10 @@ back as written, so nothing inside one is lifted, converted or refused —
 the first `!/` after the opener closes, an unclosed `/!` is text. A span inside a block this
 unit refuses comes back as part of the refused text, as written.
 
+The cost: `/!` is now syntax that SER does not have. A SER template that contains `/!` and,
+later, `!/` by accident — `Wow/!` … `Yes!/no` — loses both delimiters and keeps whatever
+lies between them unconverted. Rare in prose, but not impossible.
+
 ## 8. Generated names
 
 Every generated name carries a prefix chosen so that it occurs **nowhere in the source

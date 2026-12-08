@@ -86,7 +86,7 @@ and the value-equality conditional proposal, struck.
       span `/! … !/` through one linear scan shared by render, extract, directives and
       validate, with the warning `verbatim.unclosed`; the GSA front end passes spans through.
       Corpus 489: `PASS=485 FAIL=0 SKIP=4` in both builds (was 415/70); local 660 → 712, gsa
-      102 → 118, both builds. A 100 000-character span renders in 90 ms post-processed, 15 ms
+      102 → 119, both builds. A 100 000-character span renders in 90 ms post-processed, 15 ms
       raw (optimised). The `{$IFDEF UNICODE}` branches of the token code are written but not
       compiled (no UTF-16 compiler here, §2). Not released, version not bumped: the owner
       reviews and tags.

@@ -282,7 +282,7 @@ whose old readers used only `Code`/`Severity`, so they stay source-compatible.
 Coordinates are reported against the **original source**, not the comment-stripped text the
 validator scans. `/# … #/` comments remove characters and the newlines inside them, so a
 position taken from the stripped text would drift after any block comment. `SpValidate`
-keeps a stripped→source offset map (`StripComments` fills it) and reports through it, so
+keeps a stripped→source offset map (`ProjectSource` fills it, §5.17) and reports through it, so
 detection is byte-identical to before — the same stripped text, the same verdicts — while
 `Line`/`Column` land where an editor sees them. Pinned by the after-comment cases in
 `TestDiagPositions`.
@@ -2000,7 +2000,7 @@ expectations there are the reference's answers, 18 of 18.
 **The GSA front end** (`Spintax.Gsa`) passes spans through unconverted: shielded behind a
 three-code-point marker before every pass, restored as written into the template and into
 `Unsupported`, neutralized into a lifted value. Before, `/!#file[D:\kw.txt,1,S]!/` — the
-0.14.0 changelog's own example — rendered as `%__gsa_m1%`. 16 checks in `tests/gsa_tests.dpr`,
+0.14.0 changelog's own example — rendered as `%__gsa_m1%`. 17 checks in `tests/gsa_tests.dpr`,
 8 of which fail on the unit before the change.
 
 **Open, family-wide.** A token can be ASSEMBLED from parts that are not tokens on their own:

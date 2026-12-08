@@ -694,9 +694,10 @@ end;
   changelog's own example. This unit used to process span content like any other text: the
   macro was lifted, its `%…m1%` reference landed INSIDE the span, where a reference is text,
   and the render printed the variable's name: `Pull from %__gsa_m1% here`. Measured on the
-  unit before this section existed, 8 of these 16 checks fail -- the macro, the BBCode, the
-  tagged option split on a span's `|`; the other 8 are guards that already held (a refused
-  block, the scan's edge cases, a forged marker) and must keep holding. }
+  unit before this section existed, 8 of these 17 checks fail -- the macro, the BBCode, the
+  tagged option split on a span's `|`; the other 9 are guards that already held (a span in a
+  lifted macro, a refused block, the scan's edge cases, a forged marker) and must keep
+  holding. }
 procedure TestVerbatimSpans;
 var outs: TStringList; forged: string;
 begin
@@ -737,6 +738,12 @@ begin
   finally
     outs.Free;
   end;
+
+  { a span INSIDE a lifted macro is part of the macro's text: the lifted value is data, so the
+    span prints with its delimiters, as SER would print those characters. With the documented
+    PostProcess=False -- the cosmetic stage rewrites any lifted macro, span or not. }
+  Check('span: inside a lifted macro, printed as written',
+        ConvRender('#file[/!a|b!/,1,S] x', False), '#file[/!a|b!/,1,S] x');
 
   { a block this unit refuses is handed back as the author wrote it, span included: in the
     report, and in the default render, where the lifted value is data and the span is printed
