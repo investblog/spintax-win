@@ -1599,9 +1599,11 @@ That was caught by reading its output, and every number above comes from the cor
 The review's own run was 40 046 strings, 0 differences once the lead skip was patched.
 
 Recorded for the family, not changed here: the single-abbreviation lookbehind is still `giu` in
-the reference, where U+0345 counts as a folded letter. PCRE2 does not fold properties, so PHP
-probably shields `St.` after U+0345 where the reference and this port do not. Not measured: no
-PHP on this machine.
+the reference, where U+0345 counts as a folded letter. PCRE2 does not fold `\p{L}` under `/i`,
+so PHP shields `St.` after U+0345 where the reference and this port do not — measured
+2026-12-08 on PCRE2 10.40, 10.44 and 10.46 alike. (PCRE2 10.45 began folding `\p{Ll}`, `\p{Lu}`
+and `\p{Lt}` under `/i`, not `\p{L}`; the PHP engines pin the case properties under `(?-i:…)`
+since spintax/core 0.14.1.)
 
 ### 5.13 A conditional, a size or a separator inside a construct is text too (#80)
 
@@ -1921,8 +1923,10 @@ reserved range; the safety restore is **mandatory** and survives `PostProcess=Fa
    so a host that wants them keeps them everywhere else. `build.sh` compiles the local
    suite a second time with `-Co -Cr`, which is what catches this.
 5. **A class is decided by the ORIGIN's regex dialect, then spelled as the reference spells
-   it.** PHP compiles a `/u` pattern with PCRE2_UCP (`\s`, `\d`, `\w`, `\b` Unicode) and does
-   not fold a property escape under `/i`; a pattern without `/u` is ASCII. JavaScript agrees
+   it.** PHP compiles a `/u` pattern with PCRE2_UCP (`\s`, `\d`, `\w`, `\b` Unicode) and reads
+   a property escape under `/i` strictly — PCRE2 before 10.45 does not fold one, and from 10.45
+   it folds only `\p{Ll}`, `\p{Lu}` and `\p{Lt}`, which the PHP engines pin under `(?-i:…)`
+   since spintax/core 0.14.1; a pattern without `/u` is ASCII. JavaScript agrees
    with neither, which is how the reference, and this port after it, read the post-process as
    ASCII and folded (§5.12). This hazard used to say "use the folded predicates for the `/giu/`
    rules" — a faithful reading of the JavaScript and a wrong one of the contract. Only the

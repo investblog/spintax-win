@@ -27,9 +27,9 @@ and the value-equality conditional proposal, struck.
 
 - [ ] **Report upstream: U+0345 before an abbreviation.** The single-abbreviation lookbehind
       is still `giu` in the reference, so a combining iota subscript counts as a letter there
-      where PCRE2 would not fold the property and the plugin would not. Unmeasured on PHP,
-      which is the first thing to do — the question is whether the reference or the plugin is
-      the odd one out (spec §5.12). Left over from the 0.8.0 catch-up, which shipped without
+      and `St.` after it is not shielded. Measured 2026-12-08: PHP shields it on PCRE2 10.40,
+      10.44 and 10.46 alike (`\p{L}` under `/i` never takes U+0345), so the reference is the
+      odd one out, and this port follows the reference (spec §5.12). Left over from the 0.8.0 catch-up, which shipped without
       it because it is a family question, not a port defect.
 
 - [ ] **Probe the remaining DoS shapes the reference measured.** The post-process shields and

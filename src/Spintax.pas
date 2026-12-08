@@ -436,9 +436,11 @@ end;
   also matches titlecase letters and the Greek iota-subscript forms -- 1446 extra code
   points, 32 with a differing uppercase -- and L gains U+0345.
 
-  Public API, and nearly unused inside the engine since 2026-09-16: PCRE2 does not fold a
-  property under /i, so the post-process's block-tag capitalizer and its email and domain
-  rules read letters STRICTLY now (spec sec.5.12). The single-abbreviation lookbehind is the
+  Public API, and nearly unused inside the engine since 2026-09-16: the PHP reference reads
+  a case property strictly under /i (PCRE2 before 10.45 does not fold it; from 10.45 it folds
+  Ll, Lu and Lt, and spintax/core 0.14.1 pins them under (?-i:...)), so the post-process's
+  block-tag capitalizer and its email and domain rules read letters STRICTLY now (spec
+  sec.5.12). The single-abbreviation lookbehind is the
   one internal caller left, because the reference still writes that pattern 'giu'. }
 function SpIsUniLowerFolded(cp: LongWord): Boolean;
 begin
@@ -4299,9 +4301,10 @@ begin
   end;
   s := buf.Finish;
 
-  { 10: after a block-level tag. The plugin writes this pass -ui-, but PCRE2 does not fold a
-    Unicode property, so its lowercase-letter test stays strict and only the TAG NAME is
-    caseless. This step read the letter folded until 2026-09-16, and a titlecase letter such
+  { 10: after a block-level tag. The plugin writes this pass -ui- with the letter pinned
+    case-sensitive with (?-i:...), so its lowercase-letter test stays strict and only the TAG
+    NAME is caseless. (Unpinned it was strict only on PCRE2 before 10.45, which does not fold
+    the property; spintax/core 0.14.1 pinned it.) This step read the letter folded until 2026-09-16, and a titlecase letter such
     as U+01C5 after a paragraph tag was upper-cased where PHP keeps it.
 
     When nothing is capitalised this resumes right after the tag, inside its lead, where the
