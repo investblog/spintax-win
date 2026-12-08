@@ -117,6 +117,11 @@
   returns the same bytes, measured 2026-08-06. It is pinned in tests/gsa_tests.dpr so that
   a change in the family shows up here rather than in what SER receives.
 
+  A VERBATIM SPAN IS THE EXCEPTION. Since @spintax/core 0.14.0 an author can wrap what must
+  reach SER untouched in `/! … !/` -- `/!#file[D:\kw.txt,1,S]!/` -- and the engine emits it
+  byte for byte with the post-process ON as well, because that stage never sees a span. This
+  unit passes spans through unconverted (section 0).
+
   ONE ARTIFACT WORTH KNOWING. A `#def` owns its line, and the family's rule is that the
   directive's TEXT is removed while its line break stays. So every definition this emits
   leaves a blank line behind. They are appended at the END of the template for that reason
@@ -368,6 +373,132 @@ begin
   FVars.AddOrSetValue(nm, SpNeutralize(Text));
   FIndex.Add(key, nm);
   Result := '%' + nm + '%';
+end;
+
+{ ─── 0. verbatim spans pass through untouched ────────────────────────────────
+  `/! … !/` (spintax.net syntax since @spintax/core 0.14.0) keeps its content exactly as
+  written, in the engine's parser AND its post-process -- which is what an author reaches for
+  to carry a SER macro through a render: `/!#file[D:\kw.txt,1,S]!/`. SER itself has no such
+  construct, so a span in this unit's input is the AUTHOR's instruction to the engine, and
+  every pass here must leave it alone. They did not: the macro inside was lifted, which put
+  a `%…m1%` reference INSIDE the span -- where a reference is text -- so the render printed
+  the variable's name instead of the macro.
+
+  So the spans are taken out FIRST, each replaced by an inert marker, and put back LAST.
+  The marker is three code points of the engine's reserved span range U+F0000..U+F1FFF:
+  open, two base-4096 digits holding the span's index, close. Every pass here is ASCII
+  driven, and those code points are four bytes of $80 and above, so no pass can split or
+  read one. Author text outside spans loses that range first, as the engine would strip it
+  anyway, so a marker can only be one this unit wrote.
+
+  The scan is the engine's, without comments (SER has none -- `/#` is lifted as a literal,
+  see 1a): an opener `/!` runs to the first `!/` searched from the END of the opener, so
+  `/!/x!/` is the span `/x`; an opener with no closer is text, and then no later one can
+  close either. The span goes back exactly as written, delimiters included, into the
+  template -- or NEUTRALIZED into a lifted value: a block this unit refuses is handed to the
+  host as a variable, a variable is data, and data carries no span (the engine's rule 4), so
+  the span is printed there with its delimiters, as the author wrote it, never parsed. }
+const
+  GSA_MARK_OPEN  = $F0000;
+  GSA_MARK_CLOSE = $F0001;
+  GSA_MARK_DIGIT = $F1000;
+
+function IsSpanRangeCp(cp: LongWord): Boolean;
+begin
+  Result := (cp >= $F0000) and (cp <= $F1FFF);
+end;
+
+function StripSpanRange(const s: string): string;
+var i, cpLen: Integer; cp: LongWord;
+begin
+  Result := '';
+  i := 1;
+  while i <= Length(s) do
+  begin
+    cp := SpCodePointAt(s, i, cpLen);
+    if not IsSpanRangeCp(cp) then Result := Result + Copy(s, i, cpLen);
+    Inc(i, cpLen);
+  end;
+end;
+
+function HasSpanRange(const s: string): Boolean;
+var i, cpLen: Integer;
+begin
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if IsSpanRangeCp(SpCodePointAt(s, i, cpLen)) then Exit(True);
+    Inc(i, cpLen);
+  end;
+  Result := False;
+end;
+
+{ The first `c1 c2` at or after `from`, or 0. }
+function FindPairFrom(const s: string; c1, c2: Char; from: Integer): Integer;
+var i: Integer;
+begin
+  for i := from to Length(s) - 1 do
+    if (s[i] = c1) and (s[i + 1] = c2) then Exit(i);
+  Result := 0;
+end;
+
+function ShieldSpans(const Src: string; spans: TStringList): string;
+var from, open, close_, k: Integer; outside: string;
+begin
+  Result := '';
+  from := 1;
+  while True do
+  begin
+    open := FindPairFrom(Src, '/', '!', from);
+    if open = 0 then Break;
+    close_ := FindPairFrom(Src, '!', '/', open + 2);
+    if close_ = 0 then Break;
+    outside := Copy(Src, from, open - from);
+    if HasSpanRange(outside) then outside := StripSpanRange(outside);
+    k := spans.Count;
+    spans.Add(Copy(Src, open, close_ + 2 - open));
+    Result := Result + outside + SpCodePointToStr(GSA_MARK_OPEN)
+      + SpCodePointToStr(GSA_MARK_DIGIT + LongWord(k shr 12))
+      + SpCodePointToStr(GSA_MARK_DIGIT + LongWord(k and $FFF))
+      + SpCodePointToStr(GSA_MARK_CLOSE);
+    from := close_ + 2;
+  end;
+  outside := Copy(Src, from, MaxInt);
+  if HasSpanRange(outside) then outside := StripSpanRange(outside);
+  Result := Result + outside;
+end;
+
+{ Every marker back to its span; Neutral = the span neutralized, for a lifted value. }
+function RestoreSpans(const s: string; spans: TStringList; Neutral: Boolean): string;
+var i, j, cpLen, l1, l2, l3, k: Integer; d1, d2: LongWord;
+begin
+  if not HasSpanRange(s) then Exit(s);
+  Result := '';
+  i := 1;
+  while i <= Length(s) do
+  begin
+    if SpCodePointAt(s, i, cpLen) = GSA_MARK_OPEN then
+    begin
+      j := i + cpLen;
+      d1 := SpCodePointAt(s, j, l1);
+      d2 := SpCodePointAt(s, j + l1, l2);
+      if (d1 >= GSA_MARK_DIGIT) and (d1 <= GSA_MARK_DIGIT + $FFF)
+         and (d2 >= GSA_MARK_DIGIT) and (d2 <= GSA_MARK_DIGIT + $FFF)
+         and (SpCodePointAt(s, j + l1 + l2, l3) = GSA_MARK_CLOSE) then
+      begin
+        k := Integer(((d1 - GSA_MARK_DIGIT) shl 12) or (d2 - GSA_MARK_DIGIT));
+        if k < spans.Count then
+        begin
+          if Neutral then Result := Result + SpNeutralize(spans[k])
+          else Result := Result + spans[k];
+          i := j + l1 + l2 + l3;
+          Continue;
+        end;
+      end;
+    end;
+    Result := Result + Copy(s, i, cpLen);
+    Inc(i, cpLen);
+  end;
 end;
 
 { ─── 1. lift the bracketed macros out ──────────────────────────────────────── }
@@ -904,18 +1035,35 @@ end;
   and a block that later turns out to be unconvertible puts them back before it is
   reported, so the host is handed the author's text and not this unit's placeholders.
   Tags run before the tilde form so that a tagged block inside a tilde form is seen while
-  its braces are still braces. }
+  its braces are still braces. Verbatim spans are shielded before all of it and restored
+  after (section 0) -- in the template, and in whatever this call lifted or reported. }
 function SpGsaToSpintax(const Src: string; MacroVars: TStrMap;
   Unsupported: TStrings): string;
-var lift: TLifter; text: string;
+var lift: TLifter; text, key: string; spans, ours: TStringList; firstReport, i: Integer;
 begin
+  spans := TStringList.Create;
+  ours := TStringList.Create;
   lift := TLifter.Create(ChoosePrefix(Src, MacroVars), MacroVars);
   try
-    text := ExtractMacros(Src, lift);
+    firstReport := Unsupported.Count;
+    text := ShieldSpans(Src, spans);
+    text := ExtractMacros(text, lift);
     text := ProtectLiterals(text, lift);
     Result := ConvertTilde(ConvertTags(text, lift, Unsupported));
+    if spans.Count > 0 then
+    begin
+      Result := RestoreSpans(Result, spans, False);
+      { only what THIS call added: every name it mints starts with its own prefix, and
+        existing entries are the caller's }
+      for key in MacroVars.Keys do
+        if Pos(lift.Prefix, key) = 1 then ours.Add(key);
+      for i := 0 to ours.Count - 1 do
+        MacroVars.AddOrSetValue(ours[i], RestoreSpans(MacroVars[ours[i]], spans, True));
+      for i := firstReport to Unsupported.Count - 1 do
+        Unsupported[i] := RestoreSpans(Unsupported[i], spans, False);
+    end;
   finally
-    lift.Free;
+    lift.Free; spans.Free; ours.Free;
   end;
 end;
 

@@ -675,6 +675,90 @@ begin
             Pos('#TAG', Conv('~{x|{#TAG1 a|#TAG2 b}}')) = 0);
 end;
 
+{ How many variables and refusals one conversion produced, as `vars/refused`. }
+function Lifted(const Src: string): string;
+var vars: TStrMap; unsup: TStringList;
+begin
+  vars := TStrMap.Create;
+  unsup := TStringList.Create;
+  try
+    SpGsaToSpintax(Src, vars, unsup);
+    Result := IntToStr(vars.Count) + '/' + IntToStr(unsup.Count);
+  finally
+    vars.Free; unsup.Free;
+  end;
+end;
+
+{ `/! … !/` (@spintax/core 0.14.0). The engine keeps a span's content as written, parser and
+  post-process alike, and an author reaches for it to carry a SER macro through -- the 0.14.0
+  changelog's own example. This unit used to process span content like any other text: the
+  macro was lifted, its `%…m1%` reference landed INSIDE the span, where a reference is text,
+  and the render printed the variable's name: `Pull from %__gsa_m1% here`. Measured on the
+  unit before this section existed, 8 of these 16 checks fail -- the macro, the BBCode, the
+  tagged option split on a span's `|`; the other 8 are guards that already held (a refused
+  block, the scan's edge cases, a forged marker) and must keep holding. }
+procedure TestVerbatimSpans;
+var outs: TStringList; forged: string;
+begin
+  { the changelog example, both post-process settings: nothing lifted, the macro byte for
+    byte -- the post-process would otherwise write `D: \kw.txt,1, S` }
+  Check('span: changelog macro, post-process on',
+        ConvRender('Pull from /!#file[D:\kw.txt,1,S]!/ here', True),
+        'Pull from #file[D:\kw.txt,1,S] here');
+  Check('span: changelog macro, post-process off',
+        ConvRender('Pull from /!#file[D:\kw.txt,1,S]!/ here', False),
+        'Pull from #file[D:\kw.txt,1,S] here');
+  Check('span: nothing lifted from it', Lifted('Pull from /!#file[D:\kw.txt,1,S]!/ here'), '0/0');
+  Check('span: the template keeps it as written',
+        Conv('Pull from /!#file[D:\kw.txt,1,S]!/ here'), 'Pull from /!#file[D:\kw.txt,1,S]!/ here');
+
+  { the same macro outside a span is still lifted, and still renders }
+  Check('span: the macro outside is still lifted',
+        Lifted('#file[D:\kw.txt,1,S] and /!#file[D:\kw.txt,1,S]!/'), '1/0');
+  Check('span: both render the macro',
+        ConvRender('#file[D:\kw.txt,1,S] and /!#file[D:\kw.txt,1,S]!/', False),
+        '#file[D:\kw.txt,1,S] and #file[D:\kw.txt,1,S]');
+
+  { no key from span content: brackets, a tagged block, a %…[…]% macro, a `/#` }
+  Check('span: BBCode, tags and a percent macro inside lift nothing',
+        Lifted('/![b]x[/b] {#T1 a|#T2 b} %related_url_link[ignore=a.com|b.com]% /# c #/!/'), '0/0');
+  Check('span: ... and come out as written',
+        ConvRender('/![b]x[/b] {#T1 a|#T2 b} %related_url_link[ignore=a.com|b.com]% /# c #/!/', True),
+        '[b]x[/b] {#T1 a|#T2 b} %related_url_link[ignore=a.com|b.com]% /# c #/');
+
+  { a span inside a converted construct is one opaque piece: its `|` splits nothing }
+  outs := TStringList.Create;
+  try
+    Outcomes('{#T1 /!a|b!/ x|#T2 y} {#T1 1|#T2 2}', 400, False, outs);
+    Check('span: inside a tagged option', outs.Text,
+          'a|b x 1' + sLineBreak + 'y 2' + sLineBreak);
+    Outcomes('~{/!a|b!/|c}', 400, False, outs);
+    Check('span: inside a tilde form', outs.Text, 'a|b c' + sLineBreak + 'c a|b' + sLineBreak);
+  finally
+    outs.Free;
+  end;
+
+  { a block this unit refuses is handed back as the author wrote it, span included: in the
+    report, and in the default render, where the lifted value is data and the span is printed
+    with its delimiters rather than parsed }
+  Check('span: inside a refused block, reported as written',
+        Refused('{#.de /!{x}!/ Hallo|#.com Hello}'), '{#.de /!{x}!/ Hallo|#.com Hello};');
+  Check('span: inside a refused block, rendered as written',
+        ConvRender('{#.de /!{x}!/ Hallo|#.com Hello}', False), '{#.de /!{x}!/ Hallo|#.com Hello}');
+
+  { the engine's scan: the first `!/` after the opener closes, `/!/` is no span, an unclosed
+    opener is text and the rest is converted as before }
+  Check('span: /!/x!/ is the span /x', ConvRender('a /!/x!/ b', False), 'a /x b');
+  Check('span: unclosed opener is text', ConvRender('a /! b [c]', False), 'a /! b [c]');
+  Check('span: unclosed opener lifts the rest as before', Lifted('a /! b [c]'), '2/0');
+
+  { a marker this unit did not write cannot be forged: the span range is stripped from the
+    author's text outside spans, as the engine strips it }
+  forged := SpCodePointToStr($F0000) + SpCodePointToStr($F1000) + SpCodePointToStr($F1000)
+    + SpCodePointToStr($F0001);
+  Check('span: a forged marker is stripped', ConvRender('a' + forged + 'b /!z!/', False), 'ab z');
+end;
+
 begin
   DefaultSystemCodePage := CP_UTF8;
 
@@ -690,6 +774,7 @@ begin
   TestNamespace;
   TestArtifacts;
   TestCombined;
+  TestVerbatimSpans;
 
   WriteLn(Format('gsa tests: %d checks, %d failed', [Checks, Failed]));
   if Failed > 0 then Halt(1);
