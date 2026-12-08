@@ -25,6 +25,26 @@ nesting item below. Two things left on
 REVERSED four days later by the catch-up, which is why the Done entry contradicts the code —
 and the value-equality conditional proposal, struck.
 
+- [ ] **Report upstream: a verbatim token can be assembled from halves.** The span-range
+      strip (ADR 0001 rule 4) runs per runtime value and per template text run, never over the
+      joined result. Values that end and begin in the middle of a token's code points —
+      partial UTF-8 here, lone surrogates in the reference — concatenated by `%a%%b%%c%%d%%e%`,
+      or author text split by removed `/# … #/` comments, decode to `x!y`: a span nobody
+      wrote. Measured 2026-12-09 in this port and in `@spintax/core` 0.14.0 source alike, so it
+      is the family's contract, not a port defect, and this port follows the reference
+      (spec §5.17). What it buys an attacker is small — the decoded text is still only text,
+      shielded from the post-process — but it is exactly the forgery rule 4 says cannot
+      happen. A fix (strip over the joined output, or refuse ill-formed values) changes the
+      contract and belongs upstream first.
+
+- [ ] **GSA: emit spans instead of lifting?** Since 0.14.0 a SER macro or BBCode could reach
+      the render as `/!…!/` instead of being lifted into `macros` (the changelog's own
+      suggestion for authors). It would retire the `macros` map for most inputs and its
+      "ignore it and you print `%…m1%`" failure mode. Not done in #10, which only stopped the
+      converter from processing spans the author wrote: it changes what `SpGsaToSpintax`
+      returns, a host-visible contract (ADR 0005), and a lifted value is overridable by the
+      host where a span is not. Owner's call.
+
 - [ ] **Report upstream: U+0345 before an abbreviation.** The single-abbreviation lookbehind
       is still `giu` in the reference, so a combining iota subscript counts as a letter there
       and `St.` after it is not shielded. Measured 2026-12-08: PHP shields it on PCRE2 10.40,
@@ -59,6 +79,17 @@ and the value-equality conditional proposal, struck.
       render and free, in 129 s.
 
 ## Done
+
+- [x] **Mirror `@spintax/core` 0.13.0 and 0.14.0** (issue #10, done 2026-12-09, spec §5.16,
+      §5.17). The corpus runner builds an include resolver from a fixture's `includes`; dot
+      tokens, Turkish/Azerbaijani `İ` and a bare `//` scheme in the post-process; the verbatim
+      span `/! … !/` through one linear scan shared by render, extract, directives and
+      validate, with the warning `verbatim.unclosed`; the GSA front end passes spans through.
+      Corpus 489: `PASS=485 FAIL=0 SKIP=4` in both builds (was 415/70); local 660 → 712, gsa
+      102 → 118, both builds. A 100 000-character span renders in 90 ms post-processed, 15 ms
+      raw (optimised). The `{$IFDEF UNICODE}` branches of the token code are written but not
+      compiled (no UTF-16 compiler here, §2). Not released, version not bumped: the owner
+      reviews and tags.
 
 - [x] **Mirror `@spintax/core` 0.12.0** (issue #9, spintax-js#90, done 2026-10-06, spec §5.15).
       Under `ar` a separator و/ف, under `he` ו, attaches to a next element that starts with a

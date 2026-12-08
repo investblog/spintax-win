@@ -71,11 +71,13 @@ ordering is the whole family's contract, pinned by corpus fixtures, not a defect
 
 ## 3. Pipeline
 
-Four passes, in this order. Order matters: macros leave before anything can shuffle their
-arguments, and literals leave before the tag walk can mistake one for syntax.
+Four passes, in this order, between a shield and a restore for verbatim spans (§7). Order
+matters: macros leave before anything can shuffle their arguments, and literals leave before
+the tag walk can mistake one for syntax.
 
 | # | pass | what it removes from the engine's reach |
 |---|---|---|
+| 0 | `ShieldSpans` | every `/! … !/` span, put back as written after pass 4 |
 | 1 | `ExtractMacros` | bracketed GSA macros |
 | 2 | `ProtectLiterals` | GSA text this engine would read as *its* syntax |
 | 3 | `ConvertTilde` | `~{…}` → `[…]` |
@@ -230,6 +232,14 @@ So `[`, `]`, `/#`, `#/`, and a `#` that opens `#set` / `#def` / `#include` **fir
 line** are lifted the same way a macro is. Identical ones share one variable, so the cost is
 four entries however many occurrences there are. BBCode and fragment URLs are everyday
 content in an article template — this is not an exotic case.
+
+A verbatim span `/! … !/` is the one exception, and the opposite of a literal: it is the
+author's instruction to the engine (`@spintax/core` 0.14.0) to emit its content untouched,
+with the post-process on as well. The converter shields spans before pass 1 and puts them
+back as written, so nothing inside one is lifted, converted or refused —
+`/!#file[D:\kw.txt,1,S]!/` reaches SER as `#file[D:\kw.txt,1,S]`. The scan is the engine's:
+the first `!/` after the opener closes, an unclosed `/!` is text. A span inside a block this
+unit refuses comes back as part of the refused text, as written.
 
 ## 8. Generated names
 

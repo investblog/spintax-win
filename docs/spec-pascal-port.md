@@ -81,22 +81,27 @@ nineteen `splice/*` cases §5.9 describes, and on 2026-09-13 with the 56 cases o
 `@spintax/core` 0.8.0 and #79 — the post-process classes (§5.12), the wider re-read key
 (§5.13), the prototype names and the first `diagnosticCount` assertions). Since then it has
 grown with `@spintax/core` 0.10.0 / 0.11.0 (closing quotes, CJK separators, Arabic's six plural
-forms) and 0.12.0 (§5.15) to **408 cases**, measured 2026-10-06 at spintax-js@65440d5:
+forms), 0.12.0 (§5.15), the `includes` render fixtures, 0.13.0 (§5.16) and 0.14.0 (§5.17) to
+**489 cases**, measured 2026-12-09 at spintax-js@33142ba, in the optimised build and in a
+`-Co -Cr` build of the runner alike:
 
 | fixture file | cases | passing |
 |---|---|---|
-| render-semantics | 172 | 172 |
-| validate | 80 | 80 |
-| render-postprocess | 86 | 86 |
+| render-semantics | 191 | 191 |
+| render-postprocess | 110 | 110 |
+| validate | 87 | 87 |
+| comments | 26 | 26 |
+| extract | 20 | 20 |
 | render-deterministic | 16 | 16 |
-| comments | 13 | 13 |
-| extract | 17 | 17 |
+| render-include | 15 | 15 |
 | neutralize | 10 | 10 |
 | render-rng-selection | 10 | 10 |
 | render-rng | 4 | — skipped by design (within-engine reproducibility only) |
 
-**`PASS=404 FAIL=0 SKIP=4`** — the whole corpus, the 4 skips being `kind:rng` render
-cases, which are engine-private by design.
+**`PASS=485 FAIL=0 SKIP=4`** — the whole corpus, the 4 skips being `kind:rng` render
+cases, which are engine-private by design. `render-include` cases carry an `includes` map
+(ref → body); the runner builds a synchronous `TSpIncludeResolver` from it, an absent ref
+resolving to `''` as the reference's `null` does (spintax-js `bd285e9`).
 
 The same result was measured under a UTF-16 compiler when that portability was last
 exercised (`tests/delphi/RESULTS.md`). Not maintained -- see §2. The runner is one source
@@ -302,7 +307,7 @@ for a target that appears both inside `/# … #/` and live, so a host expanding 
 name expands the commented copy too; comments do not nest, so an included fragment carrying
 its own comment then escapes the one it landed in. Reporting occurrences also keeps the
 comment rule and the five line terminators in this unit rather than copied into every host.
-The scan is the renderer's own — `StripComments` first, then the same directive parse and the
+The scan is the renderer's own — `ProjectSource` first (§5.17), then the same directive parse and the
 same include anchor (`MatchIncludeAt`, §5.1) that `SpExtract` and `SpValidate` run — so a
 directive inside a comment, an inline `#include`, and an `#include` in a `#def` value (which
 validate flags as `def.include-in-value`) are absent, present and reported-as-a-`def`
@@ -311,21 +316,29 @@ terminator is one occurrence whose span crosses source lines; everything else sp
 Pinned by `TestExtractDirectives` in `tests/local_tests.dpr`, whose comment cases were
 confirmed to fail when the scan is pointed at the raw source instead of the stripped text.
 
-Three limits on "the renderer sees", all three shared with `SpExtract` and `SpValidate`, none
-of them specific to this function:
+A verbatim span (§5.17) reaches the host as the author wrote it, never as the engine's token:
+an include `Name` **decoded**, as the resolver is asked for it (ADR 0001 rule 6 of spintax-js);
+a `set`/`def` `Value` and every `Text` **respelled** `/!…!/`, because they are template source
+a host re-emits — Spintax Studio builds its fragment prelude from `Text` and round-trips a
+directive edit through `Value`, and a decoded `/!{a|b}!/` written back would spin. A directive
+line inside a span is text and is not reported.
+
+Limits on "the renderer sees", shared with `SpExtract` and `SpValidate`, none of them specific
+to this function:
 
 - **`#include` is resolved at RENDER time, not by this scan** (§5.2). What the list reports is
   "the line `SpExtract` and `SpValidate` call an include" — the same anchor the resolver runs
   on, so the three agree, but the occurrence list is an editing tool and never expands
   anything itself.
-- **The scan reads the source as written; `SpRender` deletes reserved sentinels
-  (U+E000–U+E005) first.** A raw one inside directive syntax makes the two disagree both ways:
-  `#se<U+E000>t %x% = A` is no directive here and a `#set` to the renderer, and `/<U+E000>#`
-  opens no comment here and one to the renderer. Measured on `@spintax/core`: its `extract` and
-  `validate` diverge from its `render` in exactly the same two ways, so this is the family's
-  contract for reserved characters in author markup, not a gap in this port. Three editor-side
-  functions that agree with each other are worth more to a host than one that agrees with the
-  renderer; sentinels reach a template through `SpNeutralize`, not through author markup.
+- ~~The scan reads the source as written; `SpRender` deletes reserved sentinels first.~~
+  **Closed by 0.14.0.** Until then a raw U+E000–U+E005 inside directive syntax made this list
+  and the renderer disagree both ways (`#se<U+E000>t %x% = A` was no directive here and a
+  `#set` to the renderer; `/<U+E000>#` opened a comment only for the renderer), and the
+  reference's `extract` and `validate` diverged from its `render` the same two ways. Every
+  reader now takes one projection (§5.17): openers are found in the source as written and the
+  reserved code points are stripped from the text between them, so the sentinel hides no
+  directive and forges no comment for anyone. `dir/raw-sentinel-*` in `tests/local_tests.dpr`
+  pin the agreement, rewritten from the reference's 0.14.0 answers.
 - **Directives split on five line terminators, coordinates count three.** `NextLineBreak`
   ends a directive line on LF, CRLF, CR, U+2028 or U+2029, while `Line`/`Column` follow the
   editor EOL model of `TSpDiag` (LF, CRLF, CR). Two directives separated by U+2028 are
@@ -416,10 +429,13 @@ document densely packed with unterminated openers that is quadratic: `'/#a'` rep
 12/24/37/49 KB costs 20/81/172/298 ms. The code it replaced was linear only because it
 swallowed the rest of the document on the first opener.
 
-`@spintax/core` on the identical input: 25/82/178/320 ms. So this is parity in cost as well
-as in behaviour, and it is the family's shared weakness rather than this port's — but it is
-written down here because nothing else says a `/#`-dense document is quadratic, and the
-shape is cheap to construct by accident.
+`@spintax/core` on the identical input: 25/82/178/320 ms. So this was parity in cost as well
+as in behaviour, and the family's shared weakness rather than this port's.
+
+**No longer quadratic since §5.17.** The 0.14.0 scanner remembers the next closer of each
+kind: once the search for a `#/` fails, no later `/#` searches again. The same shape now
+costs 0/0/2/9 ms for `'/#a'` at 12/48/192/768 KB, and identically for `'/!a'` (2026-12-09,
+optimised build, best of three).
 
 ### 5.0 The `#set` / `#def` line, and the CR it takes with it
 
@@ -1888,11 +1904,119 @@ the assembly's trim removes; source spaces are gone at parse and cannot test it)
 against `@spintax/core` 0.12.0. Control: with the branch compiled out, 7 corpus cases and 6 local
 checks fail; the others are negatives guarding the opposite direction.
 
+### 5.16 Dot tokens, Turkish and Azerbaijani `İ`, a bare `//` scheme (0.13.0)
+
+Engine issue #10, mirrored from `@spintax/core` 0.13.0 (spintax-js#91, #94). Parity-REQUIRED:
+all three move post-processed output.
+
+- **Dot tokens.** A token that STARTS with a dot (`.NET`, `.gitignore`, `.tar.gz`, `.5`) is
+  shielded as `DOTTOK` after `EMAIL` and before `DOM`, so `and .NET` no longer renders
+  `and. NET`. `ScanDotToken` reads the reference's predicate: the dot at text start or after
+  UCP whitespace, `( [ { > / \` or a closing quote (`IsCloserQuoteCp`); then one `\p{L}` or
+  `\p{N}`; then any run of letters, numbers, `_`, `.` and `-`; a trailing `. , ; : !` is
+  given back. The reference's cost comes with it: `end .Next` is no longer repaired.
+- **Turkic capitals.** The render locale reaches the post-process; under base language `tr`
+  or `az` (`NormalizeBaseLang`, the plural table's normalisation) every capitalizer maps `i`
+  to U+0130. An explicit mapping, not a case-folding call: the capital is two UTF-8 bytes for
+  a one-byte letter, which the capitalizers absorb because each writes a new buffer.
+- **A `//` scheme needs no body.** `ScanUri` accepts `https://` alone as a URL, so
+  `(https://)` stays whole; `mailto:` and `tel:` still need one.
+
+Gated by 13 corpus cases and 20 local checks (`TestTurkicAndDotTokens`), each measured on the
+reference; `pp/bare-scheme-not-a-url` pinned the old `https: //` and is now
+`pp/bare-scheme-is-a-url`. Differential: 30 000 generated post-process inputs over six locales
+— 0 differences against `@spintax/core` 0.14.0 source, 6 386 against the commit before.
+
+### 5.17 The verbatim span `/! … !/` (0.14.0)
+
+Engine issue #10, mirrored from `@spintax/core` 0.14.0 (spintax-js#92, its ADR 0001).
+Parity-REQUIRED.
+
+**One scan of author source.** `ProjectSource` replaces the two `StripComments` overloads.
+It finds the next `/#` or `/!`, whichever comes first: a comment is removed through its `#/`,
+a span is encoded in place through the first `!/` after the opener (searched from opener + 2,
+so `/!/x!/` is the span `/x`), `/!!/` is removed, and an opener with no closer is text and
+the scan goes on. Text outside spans loses the sentinels U+E000–U+E005 and the span range
+U+F0000–U+F1FFF; text inside keeps everything. The render (`TTemplateImpl`, so `SpCompile`
+too), `SpExtract`, `SpExtractDirectives` and `SpValidate` read the same projection, and
+diagnostic positions map back to the source through its index map (a token's first unit maps
+to the opener, the rest past the closer). A fast path returns the text untouched when there
+is no map wanted, no opener and no reserved code point. It is linear: each kind of closer is
+searched once and remembered.
+
+**The token.** U+F0000, then per content code point a pair U+F1000 + (c shr 12),
+U+F1000 + (c and $FFF), then U+F0001 — nothing in it is spintax syntax, a post-process class
+or a sentinel. In UTF-8 each unit is four bytes `F3 B0|B1 xx xx`. A malformed UTF-8 byte
+inside a span (which this byte-string build can hold and no code point names) is carried as
+the pair ($FFF, byte): a high half no code point produces, so the byte comes back as it was.
+Port-private; it never leaves the engine.
+
+**Decoded last.** `RenderTop` returns `DecodeVerbatim(SpSafetyRestore(outp))` — after the
+post-process and after the restore, with `PostProcess` off as well — so neither stage sees
+span content, and sentinels inside a span come back as sentinels, not braces.
+
+**The reference's rules, by number (ADR 0001):**
+
+- 4 — a runtime value cannot forge a token: `TSpContext.Vars` values lose the span range when
+  they overlay the template's variables (the caller's map is untouched).
+- 6 — an `#include` ref reaches the resolver and the cycle check decoded; so do `SpExtract`'s
+  includes and the `KnownIncludes` check, so `/!a!/` and `a` are one target.
+- 7a — the expansion budget charges a token as its DECODED length (`BudgetLength`), or a
+  100 KB span referenced five times would cost 4 MB of encoding against the 1 MB budget.
+- `verbatim.unclosed` — a warning, once, at the first unclosed `/!` (the verdict does not move).
+
+**What a host sees** in `SpExtractDirectives` is the author's spelling, not the token (§5,
+the `SpExtractDirectives` contract): an include name decoded, a value and the line respelled
+`/!…!/`. `TSpDiag`, `TSpDirective` and every signature are unchanged.
+
+**Measured (2026-12-09, FPC 3.2.2 i386-win32, best of five).** The corpus at 485/0/4 in both
+builds. A differential of 30 000 generated templates — render with post-process on and off,
+validate, extract; span content chosen so its token digits end in the bytes that decode
+alone to NBSP, NEL, ¡, «, », ¿, µ — 0 differences. Controls on the same file: decoding before
+the post-process differs on 9 864, skipping the context strip on 235, a byte-stepping shield
+pass on 11 631. Cost, optimised / `-Co -Cr`:
+
+| input | post-process on | post-process off |
+|---|---|---|
+| one span, 100 000 chars | 90 / 253 ms | 15 / 31 ms |
+| one span, 200 000 chars | 183 / 512 ms | 32 / 63 ms |
+| one span, 400 000 chars | 362 / 1031 ms | 62 / 124 ms |
+| three 100 000-char spans | 272 / 768 ms | — |
+| 10 000 / 20 000 / 40 000 small spans | — | 6 / 13 / 28 ms (optimised) |
+
+Linear in span size. The post-process share is the stage reading four bytes per content
+code point (it walks the encoded text without touching it), the price of keeping it span-blind
+without a second shield table. A 1 MB document with no span costs what it did before the
+change (168 ms post-processed, 9 ms raw). Every output byte-equal to the expected text.
+
+**Gates.** 47 corpus cases; 32 local checks (`TestVerbatimSpans`) for what the corpus cannot
+build — the 100 000-character span on and off and three to a document, all six sentinels
+inside a span, a forged token in the template and in a value reaching an `#include` child,
+`SpRenderCompiled` twice, diagnostic positions after a span and after a comment,
+`SpExtractDirectives` respelling, a malformed byte kept, and rule 7a, whose control
+(`BudgetLength` swapped for `Length`) fails exactly that check. Render, validate and extract
+expectations there are the reference's answers, 18 of 18.
+
+**The GSA front end** (`Spintax.Gsa`) passes spans through unconverted: shielded behind a
+three-code-point marker before every pass, restored as written into the template and into
+`Unsupported`, neutralized into a lifted value. Before, `/!#file[D:\kw.txt,1,S]!/` — the
+0.14.0 changelog's own example — rendered as `%__gsa_m1%`. 16 checks in `tests/gsa_tests.dpr`,
+8 of which fail on the unit before the change.
+
+**Open, family-wide.** A token can be ASSEMBLED from parts that are not tokens on their own:
+values that each end and begin in the middle of a UTF-8 sequence (here) or with a lone
+surrogate (the reference), concatenated by `%a%%b%…` or by removing comments between them,
+decode to `x!y` in this port and in `@spintax/core` 0.14.0 alike (measured 2026-12-09). The
+strip runs per value and per text run, never over the joined result. Recorded in
+`docs/TODO.md`; not fixed here, since a fix changes the family's contract.
+
 ## 6. Trust model
 
 `SpNeutralize` is a utility the **host** applies to data-derived (T2) input. The engine
 must NOT auto-shield author-controlled (T1) values. Sentinels U+E000–E005 are the engine's
 reserved range; the safety restore is **mandatory** and survives `PostProcess=False`.
+Since 0.14.0 U+F0000–U+F1FFF is reserved too, for the verbatim token (§5.17): stripped from
+template text outside spans and from every runtime value, decoded after the restore.
 
 ## 7. Port hazards specific to Object Pascal
 

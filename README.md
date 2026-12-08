@@ -10,7 +10,7 @@ Free Pascal 3.2.2+ in `{$mode delphi}`.
 The fourth engine in the Spintax family, and an **independent implementation** --
 not a transcription of the others. It is held to the same behaviour contract by a
 **shared golden corpus** of language-neutral fixtures, the same one that gates the
-TypeScript, PHP and Python engines: **404 of its 408 cases pass and none fail**. The
+TypeScript, PHP and Python engines: **485 of its 489 cases pass and none fail**. The
 other 4 are skipped by design -- `kind:rng`, which assert within-engine reproducibility
 rather than a cross-engine output.
 
@@ -100,16 +100,17 @@ cross-engine gate. Measured on this port:
 
 | corpus file            | cases | passed | note                                  |
 |------------------------|-------|--------|---------------------------------------|
-| render-semantics       | 172   | 172    | plurals (Arabic's six forms included), conditionals, permutations (CJK, Thai, Lao, Khmer, Myanmar separators; Arabic and Hebrew conjunctions), variables, set/def, the text splice of a variable, a conditional or a config into a construct |
-| validate               | 80    | 80     | bracket/directive/permutation/plural/variable diagnostics, with exact counts |
-| render-postprocess     | 86    | 86     | full 12-step pipeline, read as PCRE2 reads it; no space before a closing quote or bracket |
+| render-semantics       | 191   | 191    | plurals (Arabic's six forms included), conditionals, permutations (CJK, Thai, Lao, Khmer, Myanmar separators; Arabic and Hebrew conjunctions), variables, set/def, the text splice of a variable, a conditional or a config into a construct, the verbatim span `/! … !/` |
+| render-postprocess     | 110   | 110    | full 12-step pipeline, read as PCRE2 reads it; no space before a closing quote or bracket; dot tokens (`.NET`), Turkish and Azerbaijani `İ`, a bare `https://`; a span untouched |
+| validate               | 87    | 87     | bracket/directive/permutation/plural/variable diagnostics, with exact counts; `verbatim.unclosed` |
+| comments               | 26    | 26     | `/# … #/` stripping and `/! … !/` spans in one scan, unterminated openers included |
+| extract                | 20    | 20     | ref / set / def / include enumeration; nothing inside a span, an include ref decoded |
 | render-deterministic   | 16    | 16     | variable substitution, enumeration selection |
-| comments               | 13    | 13     | `/# … #/` stripping, including the unterminated opener |
-| extract                | 17    | 17     | ref / set / def / include enumeration |
+| render-include         | 15    | 15     | `#include` through a resolver built from the fixture's `includes` map |
 | neutralize             | 10    | 10     | T2 shielding round-trip               |
 | render-rng-selection   | 10    | 10     | selection semantics under injected RNG |
 
-Totals: **`PASS=404 FAIL=0 SKIP=4`** over 408 cases (spintax-js@65440d5, `@spintax/core` 0.12.0). Only `kind:rng` render cases
+Totals: **`PASS=485 FAIL=0 SKIP=4`** over 489 cases (spintax-js@33142ba, `@spintax/core` 0.14.0). Only `kind:rng` render cases
 are skipped; they assert within-engine reproducibility, not a cross-engine exact
 output, so they are engine-private by design.
 
@@ -125,10 +126,11 @@ permutations (with `<config>` for `minsize`/`maxsize`/`sep`/`lastsep` and
 per-element separators), scoped variables with recursive value expansion,
 `#set` macros and `#def` definitions, value-driven conditionals `{?VAR?a|b}`
 and `{?!VAR?a}`, locale-aware plurals for Arabic's six forms (ar), the Slavic
-three-form family (ru/uk/be, sr/hr/bs) and the two-form default, `neutralize` / safety-restore,
+three-form family (ru/uk/be, sr/hr/bs) and the two-form default, `/# … #/` comments
+and `/! … !/` verbatim spans, `#include` through a host resolver, `neutralize` / safety-restore,
 `extract`, and the static `validate` (bracket balance, directive shape and
 duplicate names, permutation config keys, plural nesting and arity, variable
-self- and circular-reference, unknown include targets).
+self- and circular-reference, unknown include targets, an unclosed verbatim span).
 
 Deliberately out of scope:
 
@@ -296,9 +298,19 @@ with its span in the original text, its value and the line the renderer consumed
 That is the difference between validating a template and editing one — a host
 substituting an `#include` by name cannot tell a commented-out occurrence from a
 live one, because the target list holds a single entry for both. Both read the
-source as written; `SpRender` alone deletes reserved sentinels first, so raw
-U+E000–U+E005 in author markup makes them disagree — as it does in every engine
-of the family.
+same projection of the source the renderer reads — comments removed, verbatim
+spans encoded, reserved code points stripped outside spans — so they agree with
+`SpRender` (until 0.14.0 a raw U+E000–U+E005 in author markup made them disagree).
+A verbatim span reaches the host as the author wrote it: an include target
+decoded; a `#set`/`#def` value and the directive's line with the span respelled
+`/!…!/`, because those are template source a host re-emits.
+
+**Verbatim spans.** `/! … !/` keeps its content exactly as written — no spintax
+inside, no post-process: `/![Docs](https://spintax.net)!/`, `/!{Hello|Hi}!/`,
+`/!#file[D:\kw.txt,1,S]!/`. The first `!/` after the opener closes it, `/!!/` is
+removed, and an unclosed `/!` is text, which `SpValidate` reports as the warning
+`verbatim.unclosed`. The code points U+F0000–U+F1FFF are reserved: they are
+stripped from template text outside spans and from every runtime variable value.
 
 `TSpContext` carries the runtime variable map, locale, a `PostProcess` flag, an
 injected `TSpRng`, and an optional `TSpIncludeResolver`. The RNG seam ships with
@@ -359,6 +371,10 @@ and a line beginning `#set` are ordinary characters there — and, left alone, t
 eats the brackets, shuffles the bracketed list, swallows the rest of the document as an
 unterminated comment, and consumes the directive line. Those characters are lifted the same
 way a macro is; identical ones share one variable.
+
+A verbatim span `/! … !/` in the input is passed through unconverted: it is the author's
+instruction to the engine, which then emits the content byte for byte with the post-process
+on as well — `/!#file[D:\kw.txt,1,S]!/` reaches SER as `#file[D:\kw.txt,1,S]`.
 
 **`macros` is not optional.** Ignore it and every lifted construct renders as a visible
 `%…m1%` instead of its real text. That is deliberate: the alternative failure mode is
