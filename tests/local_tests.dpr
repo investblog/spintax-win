@@ -2804,6 +2804,183 @@ begin
   Check('uri/bare-http-in-quotes', RenderLoc('"http://" is it', 'en', True), '"http://" is it');
 end;
 
+{ ASCII text the post-process WOULD change if it saw it -- a lower-case sentence start after
+  `. `, a space before a comma, a doubled space, a GSA macro's `D:` and `,1,S` -- plus every
+  construct the parser would read. n characters, cut from a repeating piece. }
+function SpanBait(n: Integer): string;
+const piece = 'x. y ,z  w D:\kw.txt,1,S {a|b} [c] %v% #set ';
+var buf: TStringBuilder;
+begin
+  buf := TStringBuilder.Create;
+  try
+    while buf.Length < n do buf.Append(piece);
+    Result := Copy(buf.ToString, 1, n);
+  finally
+    buf.Free;
+  end;
+end;
+
+function DiagsAt(const tmpl: string): string;
+var d: TSpDiagList; i: Integer;
+begin
+  Result := '';
+  d := SpValidate(tmpl, 'en', nil, nil);
+  try
+    for i := 0 to d.Count - 1 do
+    begin
+      if Result <> '' then Result := Result + ' ';
+      Result := Result + Format('%s@%d:%d..%d:%d',
+        [d[i].Code, d[i].Line, d[i].Column, d[i].EndLine, d[i].EndColumn]);
+    end;
+  finally d.Free; end;
+end;
+
+function ExtractIncludes(const tmpl: string): string;
+var ex: TExtractResult;
+begin
+  ex := SpExtract(tmpl);
+  try
+    Result := ex.Includes.CommaText + ' refs=' + ex.Refs.CommaText + ' sets=' + ex.Sets.CommaText;
+  finally
+    ex.Refs.Free; ex.Sets.Free; ex.Defs.Free; ex.Includes.Free;
+  end;
+end;
+
+{ The 0.14.0 verbatim span on the surfaces the corpus cannot reach. Render, validate and
+  extract expectations are the reference's answers (@spintax/core 0.14.0 source, 2026-12-09)
+  -- positions included, which happen to agree on these ASCII inputs. SpExtractDirectives,
+  SpRenderCompiled, the malformed-UTF-8 byte and the sizes are this port's own surfaces. }
+procedure TestVerbatimSpans;
+var res: TMapResolver; sent, tok, big, t, want, first: string; i: Integer;
+    tpl: TSpTemplate; ctx: TSpContext;
+begin
+  sent := U([$E000, $E001, $E002, $E003, $E004, $E005]);
+  tok := U([$F0000, $F1000, $F1061, $F0001]);   { a well-formed token for `a` }
+
+  { the neutralize sentinels inside a span are content: back unchanged, after the restore
+    that would otherwise turn them into braces -- with the post-process on and off }
+  Check('verbatim/sentinels-inside-pp-on', RenderLoc('a /!' + sent + '!/ b', 'en', True),
+        'A ' + sent + ' b');
+  Check('verbatim/sentinels-inside-pp-off', RenderLoc('a /!' + sent + '!/ b', 'en', False),
+        'a ' + sent + ' b');
+  Check('verbatim/sentinels-outside-stripped', RenderLoc('a ' + sent + 'b', 'en', False), 'a b');
+
+  { a forged token is stripped from the template, and from a runtime value -- one reaching
+    an #include child included }
+  Check('verbatim/forged-token-in-template', RenderLoc('x' + tok + 'y', 'en', False), 'xy');
+  res := TMapResolver.Create;
+  try
+    res.Put('c', 'x %v% y');
+    res.Put('a', 'A');
+    res.Put('loop', 'X'#10'#include "/!loop!/"');
+    Check('verbatim/forged-token-in-a-value-reaching-a-child',
+          RenderX('#include "c"', 'en', False, ['v'], ['a' + tok + 'b'], res), 'x ab y');
+    { the ref reaches the resolver decoded, and the cycle check compares the decoded ref }
+    Check('verbatim/include-ref-decoded', RenderX('#include "/!a!/"', 'en', False, [], [], res), 'A');
+    Check('verbatim/include-cycle-through-a-decoded-ref',
+          RenderX('#include "loop"', 'en', False, [], [], res), 'X'#10);
+  finally
+    res.Free;
+  end;
+
+  { a span in a #def is rolled once and comes out whole at every reference; in a plural form
+    slot it is one form (its `|` splits nothing) }
+  Check('verbatim/span-in-a-def', RenderLoc('#def %d% = {/!{p}!/|q}'#10'%d% %d%', 'en', False),
+        #10'{p} {p}');
+  Check('verbatim/span-in-a-plural-form', RenderLoc('{plural 2: /!a|b!/|many}', 'en', False), 'many');
+  Check('verbatim/postprocess-around-spans',
+        RenderLoc('hello./!world!/ /!npm!/ is. /!x!/', 'en', True), 'Hello. world npm is. x');
+  Check('verbatim/astral-and-cyrillic-content',
+        RenderLoc('/!' + U([$1F600, $20, $0416, $0443, $043A, $2E, $20, $044F]) + '!/', 'ru', True),
+        U([$1F600, $20, $0416, $0443, $043A, $2E, $20, $044F]));
+
+  { a compiled template carries its tokens: rendered twice, the same span both times }
+  tpl := SpCompile('/!{a|b}!/ {c|d} /!%x%!/');
+  try
+    ctx := Default(TSpContext);
+    ctx.Locale := 'en';
+    ctx.Rng := TFirstRng.Create;
+    try
+      first := SpRenderCompiled(tpl, ctx);
+      Check('verbatim/compiled-first-render', first, '{a|b} c %x%');
+      Check('verbatim/compiled-second-render', SpRenderCompiled(tpl, ctx), first);
+    finally
+      ctx.Rng.Free;
+    end;
+  finally
+    tpl.Free;
+  end;
+
+  { validate: one verbatim.unclosed however many openers are unclosed, at the first; its
+    position after a comment; a diagnostic after a multi-line span at SOURCE coordinates;
+    nothing for brackets inside a span; an unclosed opener does not hide a later comment }
+  Check('verbatim/unclosed-once', DiagsAt('/! a /! b /! c'), 'verbatim.unclosed@1:1..1:3');
+  Check('verbatim/unclosed-after-a-comment', DiagsAt('/# x'#10'y #/ z /! w'),
+        'verbatim.unclosed@2:8..2:10');
+  Check('verbatim/position-after-a-span', DiagsAt('/!ab'#10'cd!/ {x'), 'bracket.unclosed@2:6..2:7');
+  Check('verbatim/brackets-inside-raise-nothing', DiagsAt('a /!{[!/ b'), '');
+  Check('verbatim/unclosed-then-comment',
+        DiagsAt('a /! b /# c #/ {x'), 'bracket.unclosed@1:16..1:17 verbatim.unclosed@1:3..1:5');
+  Check('verbatim/unclosed-is-a-warning', DiagsIn('/! x', 'en'), 'valid: verbatim.unclosed/warning');
+
+  { extract: an include ref decoded, and two spellings of one target are one entry; nothing
+    inside a span is a reference or a definition }
+  Check('verbatim/extract-includes-decoded',
+        ExtractIncludes('#include "/!a!/"'#10'#include "a"'#10'#include "/!{b}!/"'),
+        'a,{b} refs= sets=');
+  Check('verbatim/extract-hides-span-content',
+        ExtractIncludes('#set %s% = /!%r%!/'#10'/!#set %h% = 1'#10'%q%!/ %v%'), ' refs=v sets=s');
+
+  { SpExtractDirectives: a value and a line RESPELLED as the author wrote them, a span
+    across a #set line kept whole, a directive inside a span not reported, an include target
+    decoded -- and the respelled Text re-parses to the same render }
+  Check('verbatim/directives-value-respelled',
+        Directives('#set %x% = a /!{b}!/ c'), 'set:x=a /!{b}!/ c@1:1..1:23');
+  Check('verbatim/directives-span-across-the-line',
+        DirectiveTexts('#set %x% = /!a'#10'b!/'#10'x'), '#set %x% = /!a'#10'b!/');
+  Check('verbatim/directives-inside-a-span-not-reported',
+        Directives('/!#set %x% = 1'#10'#def %y% = 2!/'), '<none>');
+  Check('verbatim/directives-include-target-decoded',
+        Directives('#include "/!a!/"'), 'include:a=@1:1..1:17');
+  Check('verbatim/directives-text-re-emits',
+        RenderLoc(DirectiveTexts('#set %x% = /!{b}!/') + #10'%x%', 'en', False), #10'{b}');
+
+  { a byte of malformed UTF-8 inside a span comes back as that byte: this port carries it as
+    a private pair, since it is no code point. UTF-8 builds only. }
+  {$IFNDEF UNICODE}
+  Check('verbatim/malformed-utf8-byte-kept',
+        RenderLoc('a /!x'#$85'y'#$C3'!/ b', 'en', True), 'A x'#$85'y'#$C3' b');
+  {$ENDIF}
+
+  { SIZE. 100 000 characters in a span broke the PHP engines (spintax/core 0.14.2). The
+    content is bait the post-process would change, and it must come back byte for byte, with
+    the stage on and off, alone and three to a document. Timing lives in the commit that
+    added this; these assert the bytes, in both builds. }
+  big := SpanBait(100000);
+  Check('verbatim/100k-span-pp-on', RenderLoc('See /!' + big + '!/ now', 'en', True),
+        'See ' + big + ' now');
+  Check('verbatim/100k-span-pp-off', RenderLoc('See /!' + big + '!/ now', 'en', False),
+        'See ' + big + ' now');
+  Check('verbatim/three-100k-spans', RenderLoc('/!' + big + '!/ and /!' + big + '!/ and /!' + big + '!/',
+        'en', True), big + ' and ' + big + ' and ' + big);
+  t := '';
+  want := '';
+  for i := 1 to 2000 do
+  begin
+    t := t + 'a /!{x}!/ ';
+    want := want + 'a {x} ';
+  end;
+  Check('verbatim/2000-small-spans', RenderLoc(t, 'en', False), want);
+
+  { Rule 7a: the expansion budget charges a token as its CONTENT. Five references to a 100 KB
+    span in a #set are 500 KB of output, inside the 1 MB budget -- but 4 MB of token, so a
+    budget charged on the encoding stops after the second and leaves `%x%` in the text
+    (measured: swapping BudgetLength for Length fails this check). }
+  Check('verbatim/budget-charges-the-content',
+        RenderLoc('#set %x% = /!' + big + '!/'#10'%x%|%x%|%x%|%x%|%x%', 'en', False),
+        #10 + big + '|' + big + '|' + big + '|' + big + '|' + big);
+end;
+
 begin
   {$IFDEF FPC}
   DefaultSystemCodePage := CP_UTF8;
@@ -2841,6 +3018,7 @@ begin
   TestUnterminatedComment;
   TestExtractDirectives;
   TestTurkicAndDotTokens;
+  TestVerbatimSpans;
 
   Writeln(Format('local tests: %d checks, %d failed', [Checks, Failures]));
   if Failures > 0 then ExitCode := 1;
