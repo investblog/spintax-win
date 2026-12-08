@@ -3700,21 +3700,23 @@ end;
   Without this shield at all, the email and domain passes swallow the address, the bare
   prefix is left behind, and the space-after-colon rule splits it into a malformed href. }
 function ScanUri(const s: string; i: Integer): Integer;
-var p, k, cpLen: Integer;
+var p, k, cpLen: Integer; needBody: Boolean;
 begin
   Result := 0;
+  needBody := False;
   if MatchesAt(s, i, 'https://') then p := i + 8
   else if MatchesAt(s, i, 'http://') then p := i + 7
   else if MatchesAt(s, i, 'ftp://') then p := i + 6
-  else if MatchesAt(s, i, 'mailto:') then p := i + 7
-  else if MatchesAt(s, i, 'tel:') then p := i + 4
+  else if MatchesAt(s, i, 'mailto:') then begin p := i + 7; needBody := True; end
+  else if MatchesAt(s, i, 'tel:') then begin p := i + 4; needBody := True; end
   else Exit;
-  { The reference's [^...]+ needs at least one character after the scheme, so a bare
-    "https://" is not a URL. The old guard compared against a fixed length and let the
-    empty ones through. }
+  { A `//` scheme is a URL even with no body (`@spintax/core` 0.13.0): prose that names the
+    protocol, `(https://)`, got a space after its colon, `(https: //)`. mailto: and tel:
+    still need at least one character, or a sentence opening on `Tel: 555` would be shielded
+    from the capitalizer as a bare `tel`. }
   k := p;
   while (p <= Length(s)) and not IsUriStopAt(s, p, cpLen) do Inc(p, cpLen);
-  if p > k then Result := p - i;
+  if (p > k) or not needBody then Result := p - i;
 end;
 
 { Which placeholder prefix a match gets. Kept distinct (URL vs URI) even though one pass
@@ -3781,6 +3783,55 @@ begin
   if PrecededByUcpWord(s, i) then Exit;
   Result := ScanDomainPart(s, i, True, chainEnd);
   if (Result = 0) and (chainEnd > i) then Result := -(chainEnd - i);
+end;
+
+{ The quote characters a closer run is made of -- and the reference's QUOTES, which the dot
+  token below also reads: " ' « » ‹ › “ ” ‘ ’ }
+function IsCloserQuoteCp(cp: LongWord): Boolean;
+begin
+  Result := (cp = $22) or (cp = $27) or (cp = $AB) or (cp = $BB) or (cp = $2039) or (cp = $203A)
+    or (cp = $201C) or (cp = $201D) or (cp = $2018) or (cp = $2019);
+end;
+
+{ A token that BEGINS with a dot -- `.NET`, `.gitignore`, `.env.local`, `.xlsx`, `.5` --
+  shielded, so the punctuation passes do not take its dot for a sentence end: `and .NET` was
+  `and. NET`, `the .apk file` was `the. Apk file` (`@spintax/core` 0.13.0, spintax-js#91).
+
+  The reference's DOT_TOKEN_RE, flags `gu` (no `i`: the letter and number classes are strict):
+  a lookbehind, then a dot, one strict letter or number (L, N), then any run of letters,
+  numbers, `_`, `.` and `-`. A token starts after the text start, UCP whitespace, an opening bracket, a tag's `>`, a path
+  separator or a quote -- an explicit set, not "no letter before", so `See...and` keeps its
+  ellipsis. The tail takes dots (`.tar.gz`); ShieldPass gives trailing . , ; : ! back
+  (`.NET.`). Runs after EMAIL and before DOM, or `env.local` in `.env.local` is shielded as a
+  domain first and the leading dot is left bare. The cost, the reference's too: a sentence
+  typed with the space on the wrong side, `end .Next`, is no longer repaired.
+
+  Linear: a failed start costs two code points, and a match is consumed whole. }
+function ScanDotToken(const s: string; i: Integer): Integer;
+var p, prev, cpLen: Integer; cp: LongWord;
+begin
+  Result := 0;
+  if (i > Length(s)) or (s[i] <> '.') then Exit;
+  if i > 1 then
+  begin
+    prev := PrevCodePointStart(s, i);
+    cp := SpCodePointAt(s, prev, cpLen);
+    if not (IsUcpSpaceCp(cp) or IsCloserQuoteCp(cp)
+            or ((cp < 128) and CharInSet(Chr(cp), ['(', '[', '{', '>', '/', '\']))) then Exit;
+  end;
+  p := i + 1;
+  if p > Length(s) then Exit;
+  cp := SpCodePointAt(s, p, cpLen);
+  if not (SpIsUniLetter(cp) or SpIsUniNumber(cp)) then Exit;
+  Inc(p, cpLen);
+  while p <= Length(s) do
+  begin
+    cp := SpCodePointAt(s, p, cpLen);
+    if not (SpIsUniLetter(cp) or SpIsUniNumber(cp)
+            or ((cp < 128) and CharInSet(Chr(cp), ['_', '.', '-']))) then Break;
+    Inc(p, cpLen);
+  end;
+  Result := p - i;
 end;
 
 function ScanDecimal(const s: string; i: Integer): Integer;
@@ -3959,13 +4010,6 @@ begin
   text := buf.Finish;
 end;
 
-{ The quote characters a closer run is made of: " ' « » ‹ › “ ” ‘ ’ }
-function IsCloserQuoteCp(cp: LongWord): Boolean;
-begin
-  Result := (cp = $22) or (cp = $27) or (cp = $AB) or (cp = $BB) or (cp = $2039) or (cp = $203A)
-    or (cp = $201C) or (cp = $201D) or (cp = $2018) or (cp = $2019);
-end;
-
 { Whether what starts at i closes the quotation or aside a punctuation mark ends inside
   (spintax-js#85): `"Is it audited?", the figure`, `(see above.)`, `«Как дела?», и ушёл`. The
   spacing passes insert no space between a mark and a closer; what follows it is left alone.
@@ -4139,8 +4183,14 @@ end;
 
 { Uppercase the code point at i, if it is a lowercase letter -- strict Ll for every
   capitalizer, the block-tag one included (see step 10).
-  Returns the replacement text and its source length, or 0 when nothing applies. }
-function CapAt(const s: string; i: Integer; out repl: string): Integer;
+  Returns the replacement text and its source length, or 0 when nothing applies.
+
+  Turkic: under a tr or az render locale dotted `i` pairs with U+0130 `İ` (`@spintax/core`
+  0.13.0, spintax-js#94) -- an explicit mapping, so the answer depends on no host locale
+  data; dotless `ı` still becomes `I` through the table. The capital is two UTF-8 bytes for a
+  one-byte `i`, which every capitalizer below absorbs: each builds a NEW buffer and indexes
+  only the text it reads, never the one it writes. }
+function CapAt(const s: string; i: Integer; out repl: string; Turkic: Boolean): Integer;
 var cp: LongWord; cpLen: Integer;
 begin
   Result := 0;
@@ -4148,7 +4198,8 @@ begin
   if (i < 1) or (i > Length(s)) then Exit;
   cp := SpCodePointAt(s, i, cpLen);
   if not SpIsUniLower(cp) then Exit;
-  repl := SpUpperCodePoint(cp);
+  if Turkic and (cp = Ord('i')) then repl := SpCodePointToStr($0130)
+  else repl := SpUpperCodePoint(cp);
   Result := cpLen;
 end;
 
@@ -4214,7 +4265,7 @@ begin
   end;
 end;
 
-function CapitalizePasses(const input: string): string;
+function CapitalizePasses(const input: string; Turkic: Boolean): string;
 var
   s, repl: string;
   buf: TStrBuf;
@@ -4228,7 +4279,7 @@ var
   procedure CapitalizeFrom;
   begin
     e := leadEnd[i];
-    capLen := CapAt(s, e, repl);
+    capLen := CapAt(s, e, repl, Turkic);
     if capLen > 0 then
     begin
       buf.AppendSlice(s, i, e - i);
@@ -4279,7 +4330,7 @@ begin
 
   { 8: the first letter, skipping the lead }
   leadLen := ScanLead(s, 1);
-  capLen := CapAt(s, 1 + leadLen, repl);
+  capLen := CapAt(s, 1 + leadLen, repl, Turkic);
   if capLen > 0 then
     s := Copy(s, 1, leadLen) + repl + Copy(s, 1 + leadLen + capLen, MaxInt);
 
@@ -4426,7 +4477,7 @@ begin
   end;
 end;
 
-function FullPostProcess(const input: string): string;
+function FullPostProcess(const input, Locale: string): string;
 var
   keys, vals: TStringList;
   text: string;
@@ -4443,6 +4494,7 @@ begin
       mailto: survives instead of the address being carved out from under its prefix. }
     ShieldPass(text, @ScanUri,        'URL',   keys, vals, counter, True,  True);
     ShieldPass(text, @ScanEmail,      'EMAIL', keys, vals, counter, False, False);
+    ShieldPass(text, @ScanDotToken,   'DOTTOK', keys, vals, counter, True, False);
     ShieldPass(text, @ScanDomain,     'DOM',   keys, vals, counter, False, False);
     ShieldPass(text, @ScanDecimal,    'NUM',   keys, vals, counter, False, False);
     ShieldPass(text, @ScanMultiAbbr,  'ABBR',  keys, vals, counter, False, False);
@@ -4452,7 +4504,8 @@ begin
     text := SpacingPasses(text);
 
     { 8-11: capitalization, only now that URLs and abbreviations are out of the way }
-    text := CapitalizePasses(text);
+    text := CapitalizePasses(text, (NormalizeBaseLang(Locale) = 'tr')
+                                   or (NormalizeBaseLang(Locale) = 'az'));
 
     { 12: restore, then trim.
 
@@ -4892,7 +4945,7 @@ begin
     { Once, over the whole assembled document -- parent and every child it pulled in. The
       cosmetic pipeline therefore sees across the seam, and a sentinel a child emitted is
       restored here rather than inside it. }
-    if Ctx.PostProcess then outp := FullPostProcess(outp);
+    if Ctx.PostProcess then outp := FullPostProcess(outp, Ctx.Locale);
     Result := SpSafetyRestore(outp);
   finally
     stack.Free; ownedRng.Free;

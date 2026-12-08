@@ -479,7 +479,9 @@ begin
   Check('pp/abbrev-after-underscore-not-shielded', RenderPP(U([$005F, $0442, $002E, $0434, $002E, $0020, $006D, $006F, $0072, $0065])), U([$005F, $0442, $002E, $0020, $0414, $002E, $0020, $004D, $006F, $0072, $0065]));
   Check('pp/uppercase-cyrillic-abbrev', RenderPP(U([$0421, $041C, $002E, $0020, $0440, $0438, $0441, $0443, $043D, $043E, $043A])), U([$0421, $041C, $002E, $0020, $0440, $0438, $0441, $0443, $043D, $043E, $043A]));
   Check('pp/single-letter-cyrillic-abbrev', RenderPP(U([$0413, $002E, $0020, $041C, $043E, $0441, $043A, $0432, $0430])), U([$0413, $002E, $0020, $041C, $043E, $0441, $043A, $0432, $0430]));
-  Check('pp/bare-scheme-not-a-url', RenderPP(U([$0073, $0065, $0065, $0020, $0068, $0074, $0074, $0070, $0073, $003A, $002F, $002F, $0020, $0068, $0065, $0072, $0065])), U([$0053, $0065, $0065, $0020, $0068, $0074, $0074, $0070, $0073, $003A, $0020, $002F, $002F, $0020, $0068, $0065, $0072, $0065]));
+  { A bare `//` scheme IS a URL since @spintax/core 0.13.0 (it pinned `https: //` before);
+    mailto: and tel: still need a body -- the two checks below. }
+  Check('pp/bare-scheme-is-a-url', RenderPP(U([$0073, $0065, $0065, $0020, $0068, $0074, $0074, $0070, $0073, $003A, $002F, $002F, $0020, $0068, $0065, $0072, $0065])), U([$0053, $0065, $0065, $0020, $0068, $0074, $0074, $0070, $0073, $003A, $002F, $002F, $0020, $0068, $0065, $0072, $0065]));
   Check('pp/bare-mailto-not-a-uri', RenderPP(U([$006D, $0061, $0069, $006C, $0074, $006F, $003A, $0020, $0073, $006F, $006D, $0065, $006F, $006E, $0065])), U([$004D, $0061, $0069, $006C, $0074, $006F, $003A, $0020, $0073, $006F, $006D, $0065, $006F, $006E, $0065]));
   Check('pp/bare-tel-not-a-uri', RenderPP(U([$0074, $0065, $006C, $003A, $0020, $0031, $0032, $0033, $0034, $0035])), U([$0054, $0065, $006C, $003A, $0020, $0031, $0032, $0033, $0034, $0035]));
   Check('pp/block-tag-prefix-pre', RenderPP(U([$0077, $006F, $0072, $0064, $0020, $003C, $0070, $0072, $0065, $003E, $0068, $0065, $006C, $006C, $006F])), U([$0057, $006F, $0072, $0064, $0020, $003C, $0070, $0072, $0065, $003E, $0048, $0065, $006C, $006C, $006F]));
@@ -2724,6 +2726,82 @@ begin
         'include:a'#10'#include =@1:1..2:14');
 end;
 
+{ ─── @spintax/core 0.13.0 + 0.14.0 (issue #10) ──────────────────────────────── }
+
+{ One render with everything a check below may need. names/values become the runtime
+  context; Res, when not nil, is the include resolver. First-option RNG. }
+function RenderX(const tmpl, locale: string; PostProcess: Boolean;
+  const names, values: array of string; Res: TSpIncludeResolver): string;
+var ctx: TSpContext; i: Integer;
+begin
+  ctx := Default(TSpContext);
+  ctx.Locale := locale;
+  ctx.PostProcess := PostProcess;
+  ctx.Rng := TFirstRng.Create;
+  ctx.IncludeResolver := Res;
+  ctx.Vars := TStrMap.Create;
+  try
+    for i := 0 to High(names) do ctx.Vars.Add(names[i], values[i]);
+    Result := SpRender(tmpl, ctx);
+  finally
+    ctx.Rng.Free; ctx.Vars.Free;
+  end;
+end;
+
+function RenderLoc(const tmpl, locale: string; PostProcess: Boolean): string;
+begin
+  Result := RenderX(tmpl, locale, PostProcess, [], [], nil);
+end;
+
+{ The 0.13.0 post-process beyond the corpus: Turkish and Azerbaijani capital U+0130 at every
+  capitalizer (sentence start, after punctuation, after a block tag, after a line break,
+  behind a Spanish opener), the locale reading (case, region, a longer tag that is not tr),
+  dotless U+0131 still to I, nothing under postProcess off; dot tokens with trailing
+  punctuation, inside a construct, in Cyrillic, and the shapes that are NOT one. Every
+  expectation is the reference's answer (@spintax/core 0.14.0 source, 2026-12-09), and the
+  same inputs differ from it on the commit before this one. }
+procedure TestTurkicAndDotTokens;
+var DI, DS: string;
+begin
+  DI := SpCodePointToStr($0130);   { İ }
+  DS := SpCodePointToStr($015F);   { ş }
+  Check('tr/sentences', RenderLoc('istanbul. iyi! ilk? ' + SpCodePointToStr($0131) + 'rmak', 'tr', True),
+        DI + 'stanbul. ' + DI + 'yi! ' + DI + 'lk? Irmak');
+  Check('tr/block-tags', RenderLoc('<p>istanbul</p><li>iyi</li>', 'tr', True),
+        '<p>' + DI + 'stanbul</p><li>' + DI + 'yi</li>');
+  Check('tr/line-breaks', RenderLoc('a'#10'istanbul'#10#10'izmir', 'tr', True),
+        'A'#10 + DI + 'stanbul'#10#10 + DI + 'zmir');
+  Check('tr/behind-spanish-openers',
+        RenderLoc(SpCodePointToStr($BF) + 'iyi? ' + SpCodePointToStr($A1) + 'ilk!', 'tr', True),
+        SpCodePointToStr($BF) + DI + 'yi? ' + SpCodePointToStr($A1) + DI + 'lk!');
+  { a two-byte capital for a one-byte letter, four times in one text: every later
+    capitalizer still lands on its own letter }
+  Check('tr/length-change-keeps-positions', RenderLoc('iyi. iyi. iyi. iyi', 'tr', True),
+        DI + 'yi. ' + DI + 'yi. ' + DI + 'yi. ' + DI + 'yi');
+  Check('tr/single-letter-is-an-abbreviation', RenderLoc('i. i. i', 'tr', True), 'i. i. i');
+  Check('tr/upper-case-locale', RenderLoc('istanbul', 'TR', True), DI + 'stanbul');
+  Check('az/script-and-region', RenderLoc('i' + DS, 'az-Latn-AZ', True), DI + DS);
+  Check('tr/longer-tag-is-not-turkic', RenderLoc('istanbul', 'trk', True), 'Istanbul');
+  Check('tr/english-unchanged', RenderLoc('istanbul', 'en', True), 'Istanbul');
+  Check('tr/postprocess-off', RenderLoc('istanbul. iyi', 'tr', False), 'istanbul. iyi');
+
+  Check('dottok/trailing-punctuation-released',
+        RenderLoc('use .5. then .NET, and .a-b_c!', 'en', True), 'Use .5. Then .NET, and .a-b_c!');
+  Check('dottok/inside-an-enumeration', RenderLoc('pick {.env|x} now', 'en', True), 'Pick .env now');
+  Check('dottok/lone-dots-are-sentence-ends', RenderLoc('a . b and . and .', 'en', True),
+        'A. B and. And.');
+  Check('dottok/cyrillic',
+        RenderLoc(U([$0444, $0430, $0439, $043B, $20, $2E, $0440, $0444, $20, $0438, $20, $2E, $35]), 'ru', True),
+        U([$0424, $0430, $0439, $043B, $20, $2E, $0440, $0444, $20, $0438, $20, $2E, $35]));
+  Check('dottok/after-nbsp', RenderLoc('x' + SpCodePointToStr($A0) + '.net y', 'en', True),
+        'X' + SpCodePointToStr($A0) + '.net y');
+  Check('dottok/a-mark-is-no-letter', RenderLoc('x .' + SpCodePointToStr($0301) + 'a y', 'en', True),
+        'X. ' + SpCodePointToStr($0301) + 'a y');
+  Check('dottok/after-an-email', RenderLoc('mail a@b.co .env', 'en', True), 'Mail a@b.co .env');
+  Check('uri/bare-ftp-before-a-dot', RenderLoc('use ftp://. ok', 'en', True), 'Use ftp://. Ok');
+  Check('uri/bare-http-in-quotes', RenderLoc('"http://" is it', 'en', True), '"http://" is it');
+end;
+
 begin
   {$IFDEF FPC}
   DefaultSystemCodePage := CP_UTF8;
@@ -2760,6 +2838,7 @@ begin
   TestDefinitionGraph;
   TestUnterminatedComment;
   TestExtractDirectives;
+  TestTurkicAndDotTokens;
 
   Writeln(Format('local tests: %d checks, %d failed', [Checks, Failures]));
   if Failures > 0 then ExitCode := 1;
