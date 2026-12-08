@@ -30,6 +30,39 @@ uses
   Spintax in '..\src\Spintax.pas';
   {$ENDIF}
 
+type
+  { A render case may carry `includes` (ref -> body): the corpus's synchronous resolver
+    (spintax-js bd285e9, its ADR 0001 step 1). Exact-match lookup; an absent ref is the
+    reference's `null`, which the engine renders as ''. }
+  TFixtureResolver = class(TSpIncludeResolver)
+  private
+    FMap: TDictionary<string, string>;
+  public
+    constructor Create(Node: TJsonNode);
+    destructor Destroy; override;
+    function Resolve(const Ref: string; out Text: string): Boolean; override;
+  end;
+
+constructor TFixtureResolver.Create(Node: TJsonNode);
+var i: Integer;
+begin
+  inherited Create;
+  FMap := TDictionary<string, string>.Create;
+  for i := 0 to JCount(Node) - 1 do
+    FMap.AddOrSetValue(JName(Node, i), JStr(JItem(Node, i)));
+end;
+
+destructor TFixtureResolver.Destroy;
+begin
+  FMap.Free;
+  inherited Destroy;
+end;
+
+function TFixtureResolver.Resolve(const Ref: string; out Text: string): Boolean;
+begin
+  Result := FMap.TryGetValue(Ref, Text);
+end;
+
 var
   TotalPass, TotalFail, TotalSkip: Integer;
 
@@ -238,10 +271,15 @@ begin
         ctx.Locale := locale;
         ctx.PostProcess := postProc;
         ctx.Rng := RngFromStrategy(JFind(c, 'rng'));
+        ctx.IncludeResolver := nil;
+        ctx.MaxIncludeDepth := 0;
+        if JIsObject(JFind(c, 'includes')) then
+          ctx.IncludeResolver := TFixtureResolver.Create(JFind(c, 'includes'));
         try
           got := SpRender(tmpl, ctx);
         finally
           ctx.Rng.Free;
+          ctx.IncludeResolver.Free;
         end;
         want := JGetStr(expect, 'output', '');
         pass := (got = want);
