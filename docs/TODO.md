@@ -25,7 +25,9 @@ nesting item below. Two things left on
 REVERSED four days later by the catch-up, which is why the Done entry contradicts the code —
 and the value-equality conditional proposal, struck.
 
-- [ ] **Report upstream: a verbatim token can be assembled from halves.** The span-range
+- [ ] **A verbatim token can be assembled from halves** — reported upstream 2026-12-09 as
+      [spintax-js#96](https://github.com/investblog/spintax-js/issues/96) (reproduced there on the
+      reference's dist, both vectors); mirror whatever it decides. The span-range
       strip (ADR 0001 rule 4) runs per runtime value and per template text run, never over the
       joined result. Values that end and begin in the middle of a token's code points —
       partial UTF-8 here, lone surrogates in the reference — concatenated by `%a%%b%%c%%d%%e%`,
