@@ -443,8 +443,8 @@ end;
   a case property strictly under /i (PCRE2 before 10.45 does not fold it; from 10.45 it folds
   Ll, Lu and Lt, and spintax/core 0.14.1 pins them under (?-i:...)), so the post-process's
   block-tag capitalizer and its email and domain rules read letters STRICTLY now (spec
-  sec.5.12). The single-abbreviation lookbehind is the
-  one internal caller left, because the reference still writes that pattern 'giu'. }
+  sec.5.12). The single-abbreviation lookbehind was the last internal caller; it reads
+  strictly since the reference excluded U+0345 there, so nothing inside the engine folds now. }
 function SpIsUniLowerFolded(cp: LongWord): Boolean;
 begin
   Result := InRangeTable(cp, LL_FOLD_RANGES);
@@ -3755,19 +3755,6 @@ begin
   Result := PrecededByUcpWord(s, i) <> IsUcpWordAt(s, i);
 end;
 
-{ Letter or digit at i, using the CASE-FOLDED tables. Only the single-abbreviation
-  lookbehind reads it now: that rule is still -giu- in the reference, where a property
-  escape is folded. The email and domain rules lost their fold with 0.8.0. }
-function IsLetterOrNumFoldedAt(const s: string; i: Integer; out cpLen: Integer): Boolean;
-var cp: LongWord;
-begin
-  cpLen := 1;
-  Result := False;
-  if (i < 1) or (i > Length(s)) then Exit;
-  cp := SpCodePointAt(s, i, cpLen);
-  Result := SpIsUniLetterFolded(cp) or SpIsUniNumber(cp);
-end;
-
 { Strict letter or number: a domain label, which carries no -i- since 0.8.0. }
 function IsLetterOrNumStrictAt(const s: string; i: Integer; out cpLen: Integer): Boolean;
 var cp: LongWord;
@@ -4159,8 +4146,10 @@ begin
 end;
 
 { One of the known abbreviations, then a dot, with no letter or digit before it and
-  whitespace, end of text, or a tag right after. Case-insensitive, hence the folded
-  predicate for the preceding character. }
+  whitespace, end of text, or a tag right after. The abbreviation matches case-insensitively,
+  but the preceding character is read STRICTLY: U+0345 is a mark, not a letter, so `St.` right
+  after it is shielded, as in PHP on every PCRE2 and in the reference since it excluded U+0345
+  (postprocess/abbrev-after-iota-subscript). The folded predicate took it for a letter. }
 function ScanSingleAbbr(const s: string; i: Integer): Integer;
 var k, p, cpLen, prev: Integer; upHere: LongWord;
 begin
@@ -4171,7 +4160,7 @@ begin
   if i > 1 then
   begin
     prev := PrevCodePointStart(s, i);
-    if IsLetterOrNumFoldedAt(s, prev, cpLen) then Exit;
+    if IsLetterOrNumStrictAt(s, prev, cpLen) then Exit;
   end;
   upHere := SpUpperFirstCp(SpCodePointAt(s, i, cpLen));
   for k := 0 to High(GAbbrevArr) do

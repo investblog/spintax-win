@@ -1614,10 +1614,14 @@ indices and filled most strings with the word `undefined`, a narrower alphabet t
 That was caught by reading its output, and every number above comes from the corrected run.
 The review's own run was 40 046 strings, 0 differences once the lead skip was patched.
 
-Recorded for the family, not changed here: the single-abbreviation lookbehind is still `giu` in
-the reference, where U+0345 counts as a folded letter. PCRE2 does not fold `\p{L}` under `/i`,
-so PHP shields `St.` after U+0345 where the reference and this port do not — measured
-2026-12-08 on PCRE2 10.40, 10.44 and 10.46 alike. (PCRE2 10.45 began folding `\p{Ll}`, `\p{Lu}`
+The single-abbreviation lookbehind reads the preceding character **strictly**. It used to read
+it folded, after the reference, which writes that pattern `giu`: under `/iu` JavaScript folds
+U+0345 (a combining mark) to U+03B9, so `[\p{L}\p{N}]` took it for a letter, and `St.` right
+after it was not shielded. PCRE2 does not fold `\p{L}` under `/i`, so PHP shields it — measured
+2026-12-08 on PCRE2 10.40, 10.44 and 10.46 alike. The family settled on PHP's answer on
+2026-12-09: the reference excludes U+0345 from that lookbehind (the only code point the fold
+adds to the class), the corpus pins it as `postprocess/abbrev-after-iota-subscript`, and this
+port calls the strict predicate there. (PCRE2 10.45 began folding `\p{Ll}`, `\p{Lu}`
 and `\p{Lt}` under `/i`, not `\p{L}`; the PHP engines pin the case properties under `(?-i:…)`
 since spintax/core 0.14.1.)
 

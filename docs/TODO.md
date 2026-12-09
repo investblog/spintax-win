@@ -47,12 +47,11 @@ and the value-equality conditional proposal, struck.
       returns, a host-visible contract (ADR 0005), and a lifted value is overridable by the
       host where a span is not. Owner's call.
 
-- [ ] **Report upstream: U+0345 before an abbreviation.** The single-abbreviation lookbehind
-      is still `giu` in the reference, so a combining iota subscript counts as a letter there
-      and `St.` after it is not shielded. Measured 2026-12-08: PHP shields it on PCRE2 10.40,
-      10.44 and 10.46 alike (`\p{L}` under `/i` never takes U+0345), so the reference is the
-      odd one out, and this port follows the reference (spec §5.12). Left over from the 0.8.0 catch-up, which shipped without
-      it because it is a family question, not a port defect.
+- [x] **U+0345 before an abbreviation** (2026-12-09). The reference read the lookbehind folded
+      (`giu`), so a combining iota subscript counted as a letter and `St.` after it was not
+      shielded; PHP shields it on every PCRE2. The family took PHP's answer: the reference
+      excludes U+0345, the corpus pins `postprocess/abbrev-after-iota-subscript`, and
+      `ScanSingleAbbr` reads the preceding character strictly (spec §5.12).
 
 - [ ] **Probe the remaining DoS shapes the reference measured.** The post-process shields and
       capitalizers were done in the catch-up (spec §5.12) and parse retention in `982ce78`.
